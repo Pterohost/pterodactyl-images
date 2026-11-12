@@ -24,9 +24,32 @@ pterohost_steam_update "${APPID}" "${SRCDS_BETAID:-}" "${VALIDATE:-0}" "/home/co
 
 # Правка одного атрибута корневого элемента. Файл создаёт сам сервер при первом
 # запуске, поэтому здесь только точечная подстановка значений.
+#
+# Значение сначала экранируется для XML-атрибута (& < > "), затем для правой
+# части sed (\ & и разделитель |): иначе название вида "24\7 ..." ломало sed
+# ("invalid reference \7 on s command RHS") и ServerName не обновлялся (тикет
+# 866354), а "&" в названии портил бы serversettings.xml.
+baro_xml_escape() {
+    local v="$1"
+    # Замены в кавычках: в bash 5.2 "&" в незакавыченной замене - это
+    # найденный текст (patsub_replacement).
+    v="${v//$'\n'/ }"
+    v="${v//'&'/'&amp;'}"
+    v="${v//'<'/'&lt;'}"
+    v="${v//'>'/'&gt;'}"
+    v="${v//'"'/'&quot;'}"
+    printf '%s' "$v"
+}
+
+baro_sed_escape() {
+    printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+
 baro_set() {
     local key="$1" value="$2"
     [ -z "$value" ] && return 0
+    value="$(baro_xml_escape "$value")"
+    value="$(baro_sed_escape "$value")"
 
     if grep -q "[[:space:]]${key}=\"" "$SETTINGS"; then
         sed -i -E "s|([[:space:]]${key}=\")[^\"]*(\")|\\1${value}\\2|" "$SETTINGS"
@@ -46,7 +69,7 @@ baro_settings() {
   queryport="${QUERY_PORT:-27016}"
   password="${SERVER_PASSWORD:-}"
   enableupnp="false"
-  ServerName="${SERVER_NAME:-Pterohost Barotrauma}"
+  ServerName="$(baro_xml_escape "${SERVER_NAME:-Pterohost Barotrauma}")"
   MaxPlayers="${MAX_PLAYERS:-8}"
   IsPublic="${SERVER_PUBLIC:-True}"
   AutoRestart="true" />
