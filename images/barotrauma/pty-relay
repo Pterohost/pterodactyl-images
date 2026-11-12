@@ -1,0 +1,236 @@
+#!/usr/bin/perl
+# pty-relay - запускает сервер на собственном псевдотерминале и сам отвечает на
+# запросы позиции курсора.
+#
+# Зачем. Консоль .NET на терминале после каждой строки лога спрашивает позицию
+# курсора (ESC[6n) и до секунды ждёт ответа на stdin - прямо в главном цикле
+# Barotrauma. Wings даёт контейнеру TTY, но консоль панели на ESC[6n не отвечает,
+# и сервер падал примерно до одного тика в секунду. Труба вместо терминала
+# снимает опрос, но Barotrauma при перенаправленном выводе не читает ввод вовсе
+# ("Output redirection detected; colored text and command input will be
+# disabled") - команды из консоли панели (say, giveperm, clientlist) не доходили.
+#
+# Здесь сервер видит настоящий терминал (ввод работает), а ответ на ESC[6n
+# приходит за доли миллисекунды от этого процесса. Наружу, в консоль панели,
+# уходит только текст и цвета: перемещения курсора, которыми движок рисует строку
+# ввода, превращаются в возврат каретки, пустые перерисовки строки ввода
+# выбрасываются, хвостовые пробелы-заполнители срезаются.
+#
+#   pty-relay --probe        код 0, если псевдотерминал можно создать
+#   pty-relay <cmd> [args]   запустить cmd на псевдотерминале
+#
+# Сигналы INT/TERM/HUP процесс игнорирует: tini -g шлёт их всей группе, сервер
+# получает их сам, а ретранслятор живёт, пока сервер сохраняется и пишет
+# последние строки, и выходит с его кодом.
+
+use strict;
+use warnings;
+use POSIX qw(:sys_wait_h EINTR EAGAIN EIO);
+use Fcntl qw(O_RDWR O_NOCTTY);
+
+my $TIOCSPTLCK = 0x40045431;
+my $TIOCGPTN   = 0x80045430;
+my $TIOCSWINSZ = 0x5414;
+
+sub open_pty {
+    my $master;
+    sysopen($master, '/dev/ptmx', O_RDWR | O_NOCTTY) or return;
+    my $unlock = pack('i', 0);
+    ioctl($master, $TIOCSPTLCK, $unlock) or return;
+    my $n = pack('i', 0);
+    ioctl($master, $TIOCGPTN, $n) or return;
+    my $path = '/dev/pts/' . unpack('i', $n);
+    my $slave;
+    sysopen($slave, $path, O_RDWR | O_NOCTTY) or return;
+    # Размер 0x0: движок тогда не перерисовывает строку ввода (WindowWidth == 0)
+    # и не дополняет строки лога пробелами до ширины окна.
+    my $ws = pack('S4', 0, 0, 0, 0);
+    ioctl($slave, $TIOCSWINSZ, $ws);
+    return ($master, $slave);
+}
+
+if (@ARGV && $ARGV[0] eq '--probe') {
+    my ($m, $s) = open_pty();
+    exit($m ? 0 : 1);
+}
+
+@ARGV or die "usage: pty-relay <command> [args...]\n";
+
+my ($master, $slave) = open_pty();
+if (!$master) {
+    print STDERR "pty-relay: псевдотерминал недоступен: $!\n";
+    exit 97;
+}
+
+$SIG{$_} = 'IGNORE' for qw(INT TERM HUP QUIT);
+$SIG{PIPE} = 'IGNORE';
+
+my $pid = fork();
+die "pty-relay: fork: $!\n" unless defined $pid;
+
+if ($pid == 0) {
+    $SIG{$_} = 'DEFAULT' for qw(INT TERM HUP QUIT PIPE);
+    close($master);
+    my $fd = fileno($slave);
+    POSIX::dup2($fd, 0) or POSIX::_exit(126);
+    POSIX::dup2($fd, 1) or POSIX::_exit(126);
+    POSIX::dup2($fd, 2) or POSIX::_exit(126);
+    POSIX::close($fd) if $fd > 2;
+    { no warnings 'exec'; exec { $ARGV[0] } @ARGV; }
+    print STDERR "pty-relay: exec $ARGV[0]: $!\n";
+    POSIX::_exit(127);
+}
+close($slave);
+
+# Эхо команды печатает сам движок; эхо терминала Wings дало бы её второй раз.
+if (-t STDIN) {
+    my $t = POSIX::Termios->new;
+    if ($t->getattr(0)) {
+        $t->setlflag($t->getlflag & ~(POSIX::ECHO() | POSIX::ECHONL()));
+        $t->setattr(0, POSIX::TCSANOW());
+    }
+}
+
+my $mfd = fileno($master);
+my $stdin_open = 1;
+my $status;
+
+# Разбор вывода сервера.
+my $esc     = '';   # незаконченная escape-последовательность
+my $line    = '';   # текущая строка (до \n)
+my $col     = 0;    # колонка для ответа на ESC[6n
+my $last_out = time;
+
+sub out {
+    my ($s) = @_;
+    return if $s eq '';
+    my $off = 0;
+    while ($off < length $s) {
+        my $w = syswrite(STDOUT, $s, length($s) - $off, $off);
+        if (!defined $w) {
+            next if $! == EINTR || $! == EAGAIN;
+            return;
+        }
+        $off += $w;
+    }
+}
+
+sub visible { my ($s) = @_; $s =~ s/\e\[[0-9;]*m//g; return $s =~ /\S/; }
+
+# Возврат каретки: пустую перерисовку строки ввода выбрасываем, текст оставляем.
+sub carriage_return {
+    if (visible($line)) {
+        $line .= "\r";
+    } else {
+        $line = '';
+    }
+    $col = 0;
+}
+
+sub end_line {
+    my $l = $line;
+    # \r перед \n ставит сам терминал (ONLCR), пробелы - заполнитель движка.
+    1 while $l =~ s/[\r \t]+((?:\e\[[0-9;]*m)*)$/$1/;
+    $l =~ s/^\r+//;
+    out("$l\n");
+    $line = '';
+    $col  = 0;
+}
+
+sub answer_cpr {
+    my $r = "\e[1;" . ($col + 1) . "R";
+    syswrite($master, $r);
+}
+
+sub feed {
+    my ($data) = @_;
+    for my $ch (split //, $data) {
+        if ($esc ne '') {
+            $esc .= $ch;
+            if ($esc =~ /^\e\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]$/) {
+                my ($params, $final) = $esc =~ /^\e\[([\x30-\x3f]*)[\x20-\x2f]*(.)$/;
+                if ($final eq 'm') {
+                    $line .= $esc;
+                } elsif ($final eq 'n' && $params eq '6') {
+                    answer_cpr();
+                } elsif ($final =~ /[HfG]/) {
+                    carriage_return();
+                }
+                # прочие CSI (стирание, сдвиги, режимы) в консоль панели не идут
+                $esc = '';
+            } elsif ($esc =~ /^\e\][^\a]*(?:\a|\e\\)$/) {
+                $esc = '';                      # OSC
+            } elsif ($esc =~ /^\e[()][\s\S]$/) {
+                $esc = '';                      # выбор набора символов
+            } elsif ($esc =~ /^\e[^\[\]()]$/) {
+                $esc = '';                      # ESC =, ESC > и т.п.
+            } elsif (length($esc) > 64) {
+                $esc = '';
+            }
+            next;
+        }
+        if ($ch eq "\e") {
+            $esc = $ch;
+        } elsif ($ch eq "\n") {
+            end_line();
+        } elsif ($ch eq "\r") {
+            carriage_return();
+        } elsif ($ch eq "\b") {
+            $col-- if $col > 0;
+        } else {
+            $line .= $ch;
+            $col++;
+        }
+    }
+}
+
+while (1) {
+    my $rin = '';
+    vec($rin, $mfd, 1) = 1;
+    vec($rin, 0, 1) = 1 if $stdin_open;
+    my $n = select(my $rout = $rin, undef, undef, 0.2);
+    if ($n < 0) {
+        next if $! == EINTR;
+        last;
+    }
+
+    if ($n > 0 && vec($rout, $mfd, 1)) {
+        my $buf;
+        my $r = sysread($master, $buf, 65536);
+        if (defined $r && $r > 0) {
+            feed($buf);
+        } elsif (!defined $r && ($! == EINTR || $! == EAGAIN)) {
+            # повторим
+        } else {
+            last;   # EIO: у сервера закрыт терминал
+        }
+    }
+
+    if ($n > 0 && $stdin_open && vec($rout, 0, 1)) {
+        my $buf;
+        my $r = sysread(STDIN, $buf, 4096);
+        if (defined $r && $r > 0) {
+            syswrite($master, $buf);
+        } elsif (!defined $r && ($! == EINTR || $! == EAGAIN)) {
+        } else {
+            $stdin_open = 0;
+        }
+    }
+
+    # Строка без перевода строки (подсказка, прогресс) не должна висеть вечно.
+    if ($n == 0 && $esc eq '' && visible($line)) {
+        out($line);
+        $line = '';
+    }
+
+    if (!defined $status) {
+        my $w = waitpid($pid, WNOHANG);
+        $status = $? if $w == $pid;
+    }
+    last if defined $status && $n == 0;
+}
+
+$status //= do { waitpid($pid, 0); $? };
+end_line() if visible($line);
+
+exit(($status & 127) ? 128 + ($status & 127) : ($status >> 8));

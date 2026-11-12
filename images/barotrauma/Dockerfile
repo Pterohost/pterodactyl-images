@@ -20,6 +20,7 @@ LABEL org.opencontainers.image.title="Pterohost Barotrauma"
 LABEL org.opencontainers.image.description="Barotrauma dedicated server (Steam app 1026340): порт из аллокации доходит до сервера, настройки правятся переменными."
 
 COPY --chmod=755 images/barotrauma/start-barotrauma /usr/local/bin/start-barotrauma
+COPY --chmod=755 images/barotrauma/pty-relay /usr/local/bin/pty-relay
 
 ENV PTEROHOST_IMAGE=barotrauma \
     PTEROHOST_RUNTIME="Barotrauma - DedicatedServer (.NET)" \
