@@ -29,6 +29,44 @@ cd /home/container || exit 1
 
 log() { pterohost_log "$@"; }
 
+# Metamod hooks into CS2 through one line in game/csgo/gameinfo.gi:
+#     Game    csgo/addons/metamod
+# above "Game csgo" in SearchPaths. Every CS2 update that touches gameinfo.gi
+# replaces it with Valve's copy, the line is gone, and the server still boots -
+# but Metamod, CounterStrikeSharp and every plugin on them silently stop
+# loading. Put the line back after the update when Metamod is installed and the
+# line is missing. Any mention of csgo/addons/metamod counts as present, a
+# commented-out one included: that is an owner who switched Metamod off by hand,
+# and the file is theirs. A server without addons/metamod is never touched.
+#
+# METAMOD_AUTOPATCH=0 turns this off. It exists for servers whose Metamod sits
+# disabled on purpose - plugins built for an older game that crash the server
+# the moment they load - and which would crash-loop if the line came back.
+#
+# Lifted by images/cs2/start-cs2.test.sh, which keeps the body between the
+# "cs2_metamod_searchpath() {" line and the first "}" at column 0.
+cs2_metamod_searchpath() { # <csgo dir>
+    local gi="$1/gameinfo.gi" eol=""
+
+    [ -d "$1/addons/metamod" ] && [ -f "${gi}" ] || return 0
+    grep -q 'csgo/addons/metamod' "${gi}" && return 0
+
+    case "${METAMOD_AUTOPATCH:-1}" in
+        0|false|no|off)
+            log "gameinfo.gi: Metamod is installed but not in SearchPaths, and METAMOD_AUTOPATCH=0 - left as is, Metamod will not load."
+            return 0
+            ;;
+    esac
+
+    grep -q $'\r$' "${gi}" && eol=$'\r'
+    sed -i "0,/^\([[:blank:]]*\)Game[[:blank:]]\+csgo[[:blank:]]*${eol}\$/s//\1Game\tcsgo\/addons\/metamod${eol}\n&/" "${gi}"
+    if grep -q 'csgo/addons/metamod' "${gi}"; then
+        log "gameinfo.gi: restored the Metamod search path after a game update (METAMOD_AUTOPATCH=0 turns this off)."
+    else
+        log "gameinfo.gi: Metamod search path is missing and could not be restored - no \"Game csgo\" line in SearchPaths."
+    fi
+}
+
 APPID="${SRCDS_APPID:-730}"
 BINARY="./game/cs2.sh"
 
@@ -40,6 +78,9 @@ else
     pterohost_steam_seed
     pterohost_steam_sdk
 fi
+
+# After SteamCMD, because the update is what drops the line.
+cs2_metamod_searchpath /home/container/game/csgo
 
 # The name players see. server.cfg is the file that matters rather than the
 # launch line, because the engine exec's it after every map load and a cvar set

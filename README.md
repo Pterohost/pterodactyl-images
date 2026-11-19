@@ -310,7 +310,14 @@ All of these replace third-party images the panel could not fix. Each is a
 - **`cs2`** - the one image not built on `steamcmd_base`. Valve builds CS2
   against the Steam Runtime 3 container and `game/cs2.sh` expects it, so this
   starts from `registry.gitlab.steamos.cloud/steamrt/sniper/platform` with
-  SteamCMD installed on top.
+  SteamCMD installed on top. A CS2 update that rewrites
+  `game/csgo/gameinfo.gi` drops the `Game csgo/addons/metamod` search path, and
+  Metamod with everything on it (CounterStrikeSharp, plugins) stops loading
+  without an error. After SteamCMD the bootstrap puts the line back, above
+  `Game csgo` and with the file's own line ending, when `addons/metamod` exists
+  and the file does not mention `csgo/addons/metamod` at all (a commented-out
+  line counts as the owner's choice). `METAMOD_AUTOPATCH=0` leaves the file
+  alone - for servers whose outdated plugins crash the game once Metamod loads.
 - **`cs16`** - Counter-Strike 1.6 on the app-90 dedicated server, with optional
   Metamod and AMX Mod X.
 
