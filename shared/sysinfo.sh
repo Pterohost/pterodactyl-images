@@ -114,7 +114,12 @@ fi
 jdk_line=""
 jdk_vendor=""
 if command -v java >/dev/null 2>&1; then
-    jdk_raw=$(java -version 2>&1 | head -3)
+    # The launcher echoes JDK_JAVA_OPTIONS / JAVA_TOOL_OPTIONS / _JAVA_OPTIONS
+    # ("NOTE: Picked up ...") ahead of the version, so with any of them set the
+    # JDK row used to show that note instead of the version. The probe runs
+    # without them; the options are reported on their own row below.
+    jdk_raw=$(env -u JDK_JAVA_OPTIONS -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS java -version 2>&1 \
+        | grep -v -e '^NOTE: Picked up ' -e '^Picked up ' | head -3)
     jdk_line=$(printf '%s\n' "$jdk_raw" | head -1)
     jdk_vendor=$(printf '%s\n' "$jdk_raw" | sed -n '2p')
 fi
@@ -141,6 +146,18 @@ if [ -n "${jdk_line}" ]; then
     [ -n "$jdk_vendor" ] && row ""            "${jdk_vendor}"
     [ -n "${PTEROHOST_GC:-}" ] && row "Recommended GC" "${PTEROHOST_GC}"
 fi
+
+# The JVM itself prints "NOTE: Picked up JDK_JAVA_OPTIONS: ..." (or "Picked up
+# JAVA_TOOL_OPTIONS: ...") when the server starts, and customers read that line
+# as an error. Say what it is. Outside the Java block on purpose: Zomboid runs
+# its own bundled JRE, so `java` is not on PATH there, but the egg sets
+# JAVA_TOOL_OPTIONS and the game's JVM echoes it all the same.
+for jvm_var in JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS; do
+    if [ -n "${!jvm_var:-}" ]; then
+        row "JVM options"    "${jvm_var}=${!jvm_var}"
+        row ""               "set by Pterohost - the 'Picked up ${jvm_var}' line below is expected"
+    fi
+done
 
 # Game images describe themselves: what runs, and what this image does for it.
 [ -n "${PTEROHOST_RUNTIME:-}" ] && row "Runtime"        "${PTEROHOST_RUNTIME}"
