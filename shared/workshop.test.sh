@@ -121,6 +121,42 @@ check "mod contents are lowercased" \
 check "the mod directory keeps its own name" \
     "yes" "$([ -d "${TMP}/@Mod" ] && echo yes || echo no)"
 
+# --- lowercase over the mod list (MODS_LOWERCASE=1) ----------------------
+# The bootstraps used to lowercase every token of ALL_MODS. A token naming a
+# server folder then rewrote that folder's tree: "mpmissions" turned
+# dayzOffline.chernarusplus into dayzoffline.chernarusplus and the mission named
+# in serverDZ.cfg was gone. Only @-prefixed single-component names are mods.
+LC="${TMP}/lc"
+mkdir -p "${LC}/@Mod2/Addons" "${LC}/@123456/Data" "${LC}/PlayerPresetSpawner/Data" \
+    "${LC}/mpmissions/dayzOffline.chernarusplus" "${LC}/profiles" "${LC}/keys" \
+    "${LC}/battleye/Logs" "${LC}/steamapps/Workshop"
+: > "${LC}/@Mod2/Addons/Thing.PBO"
+: > "${LC}/@123456/Data/Map.PAA"
+: > "${LC}/PlayerPresetSpawner/Data/Spawn.JSON"
+: > "${LC}/mpmissions/dayzOffline.chernarusplus/Init.c"
+: > "${LC}/profiles/Server.ADM"
+: > "${LC}/keys/Author.bikey"
+: > "${LC}/battleye/Logs/BE.log"
+: > "${LC}/steamapps/Workshop/Item.ACF"
+LC_LOG="$(pterohost_mods_lowercase_list "${LC}" \
+    "@Mod2;@123456;PlayerPresetSpawner;mpmissions;profiles;keys;battleye;steamapps;@../mpmissions;@x/../profiles;@;")"
+
+lc_has() { [ -e "${LC}/$1" ] && echo yes || echo no; }
+check "an @mod from the list is lowercased" "yes" "$(lc_has @Mod2/addons/thing.pbo)"
+check "a downloaded @<id> mod is lowercased" "yes" "$(lc_has @123456/data/map.paa)"
+check "mpmissions keeps the mission folder's case" "yes" "$(lc_has mpmissions/dayzOffline.chernarusplus/Init.c)"
+check "profiles is not touched" "yes" "$(lc_has profiles/Server.ADM)"
+check "keys is not touched" "yes" "$(lc_has keys/Author.bikey)"
+check "battleye is not touched" "yes" "$(lc_has battleye/Logs/BE.log)"
+check "steamapps is not touched" "yes" "$(lc_has steamapps/Workshop/Item.ACF)"
+check "a local folder without @ is not touched" "yes" "$(lc_has PlayerPresetSpawner/Data/Spawn.JSON)"
+check "a non-@ token is named in the log" \
+    "1" "$(printf '%s\n' "${LC_LOG}" | grep -c "'mpmissions' has no @")"
+check "@../ and @a/b tokens are refused" \
+    "2" "$(printf '%s\n' "${LC_LOG}" | grep -c -e "'@../mpmissions' is not a mod folder" -e "'@x/../profiles' is not a mod folder")"
+check "an empty list does nothing and says nothing" \
+    "" "$(pterohost_mods_lowercase_list "${LC}" "")"
+
 # --- meta.cpp publishedid ------------------------------------------------
 # A publishedid of 0 is what an author's own meta.cpp carries when they never
 # filled it in. The subscriber's launcher rewrites the file locally, so only a

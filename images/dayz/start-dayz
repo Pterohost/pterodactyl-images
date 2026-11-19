@@ -60,9 +60,7 @@ fi
 
 if [ "${MODS_LOWERCASE:-0}" = "1" ]; then
     log "MODS_LOWERCASE=1 - normalising mod file names."
-    for mod in $(printf '%s' "${ALL_MODS}" | tr ';' ' '); do
-        pterohost_mods_lowercase "/home/container/${mod}"
-    done
+    pterohost_mods_lowercase_list /home/container "${ALL_MODS}"
 fi
 
 # A mod whose meta.cpp says `publishedid = 0` makes the server advertise that

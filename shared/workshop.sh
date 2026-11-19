@@ -130,6 +130,42 @@ pterohost_mods_lowercase() {
     done
 }
 
+# pterohost_mods_lowercase_list <root> <mod list>
+#   MODS_LOWERCASE=1: run pterohost_mods_lowercase over the mods in a list - and
+#   only over mods.
+#
+#   The bootstraps used to call it for every token of ALL_MODS. That was safe
+#   while the list held only @folders, and it stopped being safe once it could
+#   carry plain local folder names too (server 4590 lists PlayerPresetSpawner):
+#   a token such as "mpmissions" or "profiles" got its whole tree lowercased, so
+#   mpmissions/dayzOffline.chernarusplus became dayzoffline.chernarusplus, the
+#   template= in serverDZ.cfg named a mission that no longer existed and the
+#   server would not start. The rename happens on the customer's volume, so
+#   the next boot does not undo it.
+#
+#   So: an @-prefixed single path component only. Every folder the Workshop sync
+#   writes is @<id>, and a hand-uploaded mod is @Name by convention, so that is
+#   every mod this was ever meant for. Anything else - a local folder without @,
+#   mpmissions, profiles, battleye, keys, steamapps, "@../x", "@a/b" - is left
+#   alone and named in the log, once per boot.
+pterohost_mods_lowercase_list() {
+    local root="$1" list="$2" entry
+
+    printf '%s' "${list}" | tr ';' '\n' | grep -v '^$' | while IFS= read -r entry; do
+        case "${entry}" in
+            @|*/*|*..*)
+                pterohost_log "MODS_LOWERCASE: '${entry}' is not a mod folder name - skipped."
+                ;;
+            @*)
+                pterohost_mods_lowercase "${root}/${entry}"
+                ;;
+            *)
+                pterohost_log "MODS_LOWERCASE: '${entry}' has no @ - not a mod folder, left as it is."
+                ;;
+        esac
+    done
+}
+
 # pterohost_mods_fix_meta <dir> [<dir>...]
 #   Give every workshop mod a meta.cpp that names its own workshop id.
 #
