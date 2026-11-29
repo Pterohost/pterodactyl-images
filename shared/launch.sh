@@ -285,18 +285,29 @@ pterohost_run_with_retry() {
     local pattern="${START_RETRY_PATTERN:-}"
     local grace="${START_RETRY_GRACE:-180}"
     local delay="${START_RETRY_DELAY:-10}"
-    local tail_file attempt=0 started elapsed status
+    local tail_dir tail_file attempt=0 started elapsed status waited
 
-    tail_file="$(mktemp)"
+    tail_dir="$(mktemp -d)"
+    tail_file="${tail_dir}/tail"
     # shellcheck disable=SC2064
-    trap "rm -f '${tail_file}'" RETURN
+    trap "rm -rf '${tail_dir}'" RETURN
 
     while :; do
         started="${SECONDS}"
+        rm -f "${tail_file}"
         # The console has to keep streaming, so the output is teed rather than
         # captured: the owner sees the boot live, and we keep only the tail for
         # the pattern check.
-        "$@" > >(tee >(tail -c 65536 > "${tail_file}")) 2>&1
+        #
+        # bash does not wait for process substitutions, and tail -c writes
+        # nothing until EOF - which comes only after the server and tee are
+        # done. Checking the pattern straight away raced that write: on a busy
+        # node the file was still empty, the known error went unseen, and the
+        # retry this helper exists for silently did not happen. tail_file
+        # therefore appears only once complete (written aside, then renamed),
+        # and we wait for it. A server that left a child holding its stdout
+        # gives no EOF; after 5s that counts as "no match", as it did before.
+        "$@" > >(tee >(tail -c 65536 > "${tail_file}.part" && mv -f "${tail_file}.part" "${tail_file}")) 2>&1
         status=$?
         elapsed=$(( SECONDS - started ))
 
@@ -305,7 +316,14 @@ pterohost_run_with_retry() {
         if [ "${elapsed}" -ge "${grace}" ]; then
             return "${status}"
         fi
-        if [ -z "${pattern}" ] || ! grep -aqE "${pattern}" "${tail_file}" 2>/dev/null; then
+        [ -n "${pattern}" ] || return "${status}"
+
+        waited=0
+        while [ ! -e "${tail_file}" ] && [ "${waited}" -lt 50 ]; do
+            sleep 0.1
+            waited=$(( waited + 1 ))
+        done
+        if ! grep -aqE "${pattern}" "${tail_file}" 2>/dev/null; then
             return "${status}"
         fi
 
