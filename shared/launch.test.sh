@@ -167,6 +167,20 @@ RETRY_OUT="$(printf '0' > "${RETRY_LOG}"; START_RETRIES=1 \
     pterohost_run_with_retry fake_server 1 'Unable to initialize the game' 2>&1 | grep -c 'Unable to initialize')"
 check "console keeps streaming both attempts" "2" "${RETRY_OUT}"
 
+# The race behind the flaky CI run: tail -c writes only at EOF, and bash does
+# not wait for the process substitution it runs in. A slow tail - a busy node,
+# a loaded CI runner - left the file empty when the pattern was checked, so the
+# known error was missed and no retry happened. A tail that takes its time
+# reproduces that every run; the process substitution inherits this function.
+tail() { sleep 0.5; command tail "$@"; }
+printf '0' > "${RETRY_LOG}"; START_RETRIES=3 \
+    pterohost_run_with_retry fake_server 2 'Unable to initialize the game' >/dev/null 2>&1
+check "slow tail: transient error still retried until success" "3" "$(attempts)"
+printf '0' > "${RETRY_LOG}"; START_RETRIES=3 \
+    pterohost_run_with_retry fake_server 9 'config.json is malformed' >/dev/null 2>&1
+check "slow tail: unmatched error still not retried" "1" "$(attempts)"
+unset -f tail
+
 rm -f "${RETRY_LOG}"
 unset START_RETRY_PATTERN START_RETRY_GRACE START_RETRY_DELAY
 
