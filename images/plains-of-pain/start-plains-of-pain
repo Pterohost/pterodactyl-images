@@ -117,7 +117,7 @@ plains_main() {
     # Isolate the game process group. Unity installs its own SIGINT handler;
     # the explicit saved stdin preserves panel input for custom launchers.
     exec 3<&0
-    setsid "${PTEROHOST_ARGS[@]}" <&3 &
+    pterohost_spawn setsid "${PTEROHOST_ARGS[@]}" <&3
     PLAINS_CHILD=$!
     PLAINS_STOPPING=0
     trap plains_stop SIGTERM SIGINT

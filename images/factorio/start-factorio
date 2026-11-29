@@ -153,9 +153,17 @@ pterohost_prune_empty_args "${PTEROHOST_ARGS[@]}"
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 
 # Factorio сохраняет игру по SIGINT и игнорирует SIGTERM от Wings, поэтому
-# останов переводится в тот сигнал, который сервер понимает. <&0 сохраняет
-# консоль панели: фоновой команде bash иначе отдаёт stdin из /dev/null.
-"${PTEROHOST_ARGS[@]}" <&0 &
+# останов переводится в тот сигнал, который сервер понимает. pterohost_spawn
+# возвращает игре SIGINT (фоновой команде bash отдаёт его игнорируемым) и
+# пробрасывает консоль панели (иначе stdin из /dev/null).
+pterohost_spawn "${PTEROHOST_ARGS[@]}"
 CHILD=$!
 trap 'kill -INT "${CHILD}" 2>/dev/null' TERM INT
-wait "${CHILD}"
+# wait прерывается trap'ом. Выйти сразу - значит уронить контейнер, пока
+# Factorio ещё пишет сохранение: ждём настоящего выхода и берём его код.
+while :; do
+    wait "${CHILD}"
+    STATUS=$?
+    kill -0 "${CHILD}" 2>/dev/null || break
+done
+exit "${STATUS}"
