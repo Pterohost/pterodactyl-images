@@ -82,15 +82,161 @@ fi
 [ -n "${SERVER_DISABLED_NETWORK_PROTOCOLS:-}" ] \
     && pterohost_append_if_absent -ServerDisabledNetworkProtocols "-ServerDisabledNetworkProtocols=${SERVER_DISABLED_NETWORK_PROTOCOLS}"
 
-# The telnet password is a credential, and the console bridge below reuses it -
-# it stays here rather than in the startup string the panel renders.
-[ -n "${PASSWORD:-}" ] && pterohost_append_if_absent -TelnetPassword "-TelnetPassword=${PASSWORD}"
-
 # A migrated egg carries {{ADDITIONAL_ARGS}} in the startup string itself.
 if [ "${PTEROHOST_FROM_PANEL}" != "1" ] && [ -n "${ADDITIONAL_ARGS:-}" ]; then
     # shellcheck disable=SC2206
     PTEROHOST_ARGS+=(${ADDITIONAL_ARGS})
 fi
+
+# --- telnet password --------------------------------------------------------
+#
+# The telnet port is never left without a password. The nodes run containers on
+# the host network, so the loopback interface 7DTD falls back to without one is
+# shared by every server on the node: any neighbour could connect to
+# 127.0.0.1:<port> and kick, ban or shut down this server.
+#
+# An owner's own password always wins - a -TelnetPassword already in the
+# startup line, else the PASSWORD variable. Otherwise a random one is made for
+# this run only. It lives in this script's memory and goes to the game on its
+# command line and to the console bridge, never into serverconfig.xml or any
+# file the image writes.
+#
+# With a password 7DTD listens on all interfaces, so the port is reachable
+# wherever it is an allocation; the game's TelnetFailedLoginLimit throttles
+# guessing, and a 40-character random password is not guessable anyway.
+
+# launch.sh does not know 7DTD's flag, and without it the launch command
+# printed the telnet password into the console in clear text.
+PTEROHOST_SECRET_FLAGS="${PTEROHOST_SECRET_FLAGS} -TelnetPassword"
+
+TELNET_PASSWORD=""
+
+telnet_password_resolve() {
+    local arg
+    for arg in "${PTEROHOST_ARGS[@]}"; do
+        case "${arg}" in
+            -TelnetPassword=?*) TELNET_PASSWORD="${arg#-TelnetPassword=}" ;;
+        esac
+    done
+    [ -n "${TELNET_PASSWORD}" ] && return 0
+
+    if [ -n "${PASSWORD:-}" ]; then
+        TELNET_PASSWORD="${PASSWORD}"
+    else
+        TELNET_PASSWORD="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 40)"
+        if [ "${#TELNET_PASSWORD}" -lt 32 ]; then
+            log "ERROR: could not generate a telnet password; refusing to start with an open control port."
+            return 1
+        fi
+        log "INFO: no telnet password set - generated one for this run."
+    fi
+
+    # A "-TelnetPassword=" with nothing after it would otherwise stay in front
+    # and override ours.
+    local kept=()
+    for arg in "${PTEROHOST_ARGS[@]}"; do
+        [ "${arg}" = "-TelnetPassword=" ] || kept+=("${arg}")
+    done
+    PTEROHOST_ARGS=("${kept[@]}" "-TelnetPassword=${TELNET_PASSWORD}")
+}
+# --- end telnet password ----------------------------------------------------
+
+telnet_password_resolve || exit 1
+
+# --- console bridge ---------------------------------------------------------
+#
+# Panel console (our stdin) -> the game's telnet port, and telnet output -> the
+# panel console. This is what carries the egg's "shutdown" stop command.
+#
+# It was gorcon's `rcon -t telnet` until rcon-cli 0.10.3 turned out to be wrong
+# for exactly the common case, an empty TelnetPassword:
+#   - with no -p it goes looking for ./rcon.yaml (the default of -c is a path
+#     relative to the working directory) and exits with "open rcon.yaml: no
+#     such file or directory". The bridge was simply never there, "shutdown"
+#     went nowhere, and the panel's Stop hung until Kill - with the world
+#     unsaved;
+#   - pointed at a config, it still prompts "Enter password:" and eats the first
+#     console line as the password, mangling it on the way.
+# bash talks to the port itself here: no config file, the password never goes
+# into argv or onto disk, and the connection is re-opened for the next command
+# if the game dropped it or was not listening yet.
+
+TELNET_FD=""
+TELNET_READER=""
+
+bridge_close() {
+    [ -n "${TELNET_READER}" ] && kill "${TELNET_READER}" 2>/dev/null
+    [ -n "${TELNET_FD}" ] && exec {TELNET_FD}>&-
+    TELNET_FD=""
+    TELNET_READER=""
+    return 0
+}
+
+# bridge_open - connect to the control port, log in when a password is set,
+# and start copying what the game sends back to the console.
+bridge_open() {
+    bridge_close
+    { exec {TELNET_FD}<>"/dev/tcp/127.0.0.1/${TELNET_PORT}"; } 2>/dev/null || {
+        TELNET_FD=""
+        return 1
+    }
+
+    if [ -n "${TELNET_PASSWORD}" ]; then
+        printf '%s\r\n' "${TELNET_PASSWORD}" 1>&"${TELNET_FD}" 2>/dev/null || { bridge_close; return 1; }
+    fi
+
+    cat <&"${TELNET_FD}" &
+    TELNET_READER=$!
+    return 0
+}
+
+# The reader exits when the game closes the connection, so a live reader is a
+# live connection.
+bridge_up() {
+    [ -n "${TELNET_READER}" ] && kill -0 "${TELNET_READER}" 2>/dev/null
+}
+
+# bridge_send <line> - deliver one console line, reconnecting once if needed.
+bridge_send() {
+    local line="$1" attempt
+
+    for attempt in 1 2; do
+        if ! bridge_up; then
+            [ "${attempt}" = 1 ] && [ -n "${TELNET_FD}" ] \
+                && log "Console bridge: telnet ${TELNET_PORT} connection was closed, reconnecting."
+            bridge_open || break
+        fi
+        printf '%s\r\n' "${line}" 1>&"${TELNET_FD}" 2>/dev/null && return 0
+        bridge_close
+    done
+
+    log "ERROR: console bridge cannot reach telnet 127.0.0.1:${TELNET_PORT} - \"${line}\" did NOT reach the server."
+    return 1
+}
+
+# console_bridge - runs for the life of the game, reading the panel console.
+console_bridge() {
+    # A write to a socket the game already closed must fail the write, not
+    # kill the bridge.
+    trap '' PIPE
+    trap 'bridge_close; exit 0' TERM
+
+    if bridge_open; then
+        log "Console bridge attached on telnet ${TELNET_PORT}."
+    else
+        log "ERROR: console bridge could not connect to telnet 127.0.0.1:${TELNET_PORT}; it will retry on every console command."
+    fi
+
+    local line
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line%$'\r'}"
+        [ -n "${line}" ] || continue
+        bridge_send "${line}"
+    done
+
+    bridge_close
+}
+# --- end console bridge -----------------------------------------------------
 
 log "Starting 7 Days To Die on port ${SERVER_PORT} (telnet ${TELNET_PORT})."
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
@@ -108,18 +254,17 @@ for _ in $(seq 1 "${SEVENDTD_TELNET_TIMEOUT:-300}"); do
     sleep 1
 done
 
-if nc -z 127.0.0.1 "${TELNET_PORT}" 2>/dev/null; then
-    log "Console bridge attached on telnet ${TELNET_PORT}."
-    if [ -n "${PASSWORD:-}" ]; then
-        rcon -t telnet -a "127.0.0.1:${TELNET_PORT}" -p "${PASSWORD}"
-    else
-        # No telnet password means an unauthenticated control port; the game
-        # allows it, but say so rather than letting it pass unnoticed.
-        log "WARN: TelnetPassword is empty - the control port accepts anyone who can reach it."
-        rcon -t telnet -a "127.0.0.1:${TELNET_PORT}"
-    fi
-else
-    log "WARN: telnet never came up; console input will not reach the server."
-fi
+nc -z 127.0.0.1 "${TELNET_PORT}" 2>/dev/null \
+    || log "WARN: telnet ${TELNET_PORT} is not up after ${SEVENDTD_TELNET_TIMEOUT:-300}s; starting the console bridge anyway."
+
+# The bridge runs beside the game, not in front of it: the script has to follow
+# the game's exit, not wait for a console line that never comes. A background
+# job's stdin is /dev/null unless redirected, hence the explicit <&0.
+console_bridge <&0 &
+BRIDGE=$!
 
 wait "${CHILD}"
+status=$?
+kill "${BRIDGE}" 2>/dev/null
+wait "${BRIDGE}" 2>/dev/null
+exit "${status}"
