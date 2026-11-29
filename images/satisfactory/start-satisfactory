@@ -136,6 +136,6 @@ trap graceful_stop SIGTERM SIGINT
 log "Starting Satisfactory on port ${SERVER_PORT} (reliable ${RELIABLE_PORT:-unset})."
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 
-"${PTEROHOST_ARGS[@]}" &
+pterohost_spawn "${PTEROHOST_ARGS[@]}" </dev/null
 CHILD=$!
 wait "${CHILD}"

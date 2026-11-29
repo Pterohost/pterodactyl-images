@@ -110,25 +110,42 @@ pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 # START_RETRIES: без него обе ветки ниже - ровно те, что были, включая exec.
 # Ветка exec отдаёт процессу PID 1, поэтому ретрай с ней несовместим по
 # построению - при включённой опции идём общим путём с ожиданием потомка.
+# wait прерывается сигналом, на который стоит trap. Выйти сразу - значит уронить
+# PID 1 вместе с контейнером, пока игра ещё дописывает мир. Ждём, пока потомок
+# действительно не завершится, и отдаём его собственный код выхода.
+wait_child() {
+    local status
+    while :; do
+        wait "${CHILD}"
+        status=$?
+        kill -0 "${CHILD}" 2>/dev/null || return "${status}"
+    done
+}
+
+# Сигнал из trap уходит функции ретрая, а она пересылает его самой игре (см.
+# pterohost_run_with_retry): без пересылки TERM убивал только фоновую
+# subshell функции, а INT она игнорировала.
 if [ "${START_RETRIES:-0}" -gt 0 ] 2>/dev/null; then
     pterohost_run_with_retry "${PTEROHOST_ARGS[@]}" <&0 &
     CHILD=$!
     trap 'kill -'"${STOP_SIGNAL}"' "${CHILD}" 2>/dev/null' TERM INT
-    wait "${CHILD}"
+    wait_child
     exit $?
 fi
 
 # Остановка: часть игр дописывает мир только по SIGINT и игнорирует SIGTERM от
 # Wings. Сигнал выбирается переменной, потому что универсального нет.
 #
-# <&0 обязателен в обоих фоновых запусках: bash без job control отдаёт фоновой
-# команде stdin из /dev/null, и консоль панели перестаёт доходить до игры.
-# SCP:SL (STOP_SIGNAL=INT) так глотал !verify, list и любые команды LocalAdmin.
+# Фоновый запуск - только через pterohost_spawn. Голый `игра <&0 &` отдаёт
+# игре SIGINT в состоянии «игнорировать» (bash без job control), и игра без
+# своего обработчика его не слышит. Консоль панели spawn пробрасывает сам:
+# фоновой команде bash иначе отдаёт stdin из /dev/null. SCP:SL
+# (STOP_SIGNAL=INT) так глотал !verify, list и любые команды LocalAdmin.
 if [ "$STOP_SIGNAL" = "TERM" ] && [ -z "$LOG_FILE" ]; then
     exec "${PTEROHOST_ARGS[@]}"
 fi
 
-"${PTEROHOST_ARGS[@]}" <&0 &
+pterohost_spawn "${PTEROHOST_ARGS[@]}"
 CHILD=$!
 trap 'kill -'"${STOP_SIGNAL}"' "${CHILD}" 2>/dev/null' TERM INT
-wait "${CHILD}"
+wait_child

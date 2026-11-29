@@ -133,9 +133,9 @@ pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 
 # Unity writes a lot of "(Filename: ...)" noise that drowns the console.
 if [ -n "${CONSOLE_FILTER:-}" ]; then
-    "${PTEROHOST_ARGS[@]}" > >(sed -uE "${CONSOLE_FILTER}") 2>&1 &
+    pterohost_spawn "${PTEROHOST_ARGS[@]}" </dev/null > >(sed -uE "${CONSOLE_FILTER}") 2>&1
 else
-    "${PTEROHOST_ARGS[@]}" &
+    pterohost_spawn "${PTEROHOST_ARGS[@]}" </dev/null
 fi
 
 CHILD=$!

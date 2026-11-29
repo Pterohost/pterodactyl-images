@@ -181,6 +181,55 @@ printf '0' > "${RETRY_LOG}"; START_RETRIES=3 \
 check "slow tail: unmatched error still not retried" "1" "$(attempts)"
 unset -f tail
 
+# --- stop signals reach the server -----------------------------------------
+# The stand-in server is coreutils sleep: it installs no handler of its own,
+# so it only dies of SIGINT if the disposition it inherited is the default -
+# exactly the case a game that keeps an inherited SIG_IGN is in.
+gone_within() { # <seconds> <pid> - 0 once the process is gone
+    local i
+    for i in $(seq 1 $(( $1 * 10 ))); do kill -0 "$2" 2>/dev/null || return 0; sleep 0.1; done
+    return 1
+}
+sleeping() { pgrep -f "^sleep $1\$" | head -1; }
+reap() { local p; for p in $(pgrep -f "^sleep $1\$"); do kill -KILL "${p}" 2>/dev/null; done; }
+
+sleep 41.1 <&0 &
+CTRL=$!; sleep 0.2; kill -INT "${CTRL}"
+gone_within 1 "${CTRL}"; check "premise: bash starts a background command with SIGINT ignored" "1" "$?"
+kill -KILL "${CTRL}" 2>/dev/null; wait "${CTRL}" 2>/dev/null
+
+pterohost_spawn sleep 41.2
+SPAWNED=$!; sleep 0.2
+check "spawn: \$! is the server itself" "sleep" "$(ps -o comm= -p "${SPAWNED}")"
+kill -INT "${SPAWNED}"
+gone_within 2 "${SPAWNED}"; check "spawn: SIGINT reaches the server" "0" "$?"
+reap 41.2; wait "${SPAWNED}" 2>/dev/null
+
+# steam-generic's retry path: the helper runs in the background and the stop
+# trap signals that background job.
+for SIG in INT TERM; do
+    printf '0' > "${RETRY_LOG}"
+    START_RETRIES=3 pterohost_run_with_retry bash -c \
+        'n=$(cat "$1"); echo $((n + 1)) > "$1"; echo "Unable to initialize the game"; exec sleep 41.3' _ "${RETRY_LOG}" \
+        >/dev/null 2>&1 <&0 &
+    HELPER=$!
+    for _ in $(seq 1 30); do [ -n "$(sleeping 41.3)" ] && break; sleep 0.1; done
+    kill -"${SIG}" "${HELPER}"
+    gone_within 3 "${HELPER}"; check "retry: ${SIG} to the helper ends it" "0" "$?"
+    check "retry: ${SIG} reaches the server" "" "$(sleeping 41.3)"
+    sleep 0.3
+    check "retry: a stop is not retried" "1" "$(attempts)"
+    reap 41.3; kill -KILL "${HELPER}" 2>/dev/null; wait "${HELPER}" 2>/dev/null
+done
+
+printf '0' > "${RETRY_LOG}"
+START_RETRIES=3 START_RETRY_DELAY=1 pterohost_run_with_retry fake_server 9 'Unable to initialize the game' >/dev/null 2>&1 <&0 &
+HELPER=$!
+sleep 0.5; kill -TERM "${HELPER}"
+gone_within 3 "${HELPER}"; check "retry: stop during the backoff ends it" "0" "$?"
+check "retry: no new attempt after a stop in the backoff" "1" "$(attempts)"
+kill -KILL "${HELPER}" 2>/dev/null; wait "${HELPER}" 2>/dev/null
+
 rm -f "${RETRY_LOG}"
 unset START_RETRY_PATTERN START_RETRY_GRACE START_RETRY_DELAY
 

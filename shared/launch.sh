@@ -254,6 +254,31 @@ pterohost_swap_binary() {
     pterohost_log "Using ${replacement} instead of ${expected} for the selected branch."
 }
 
+# pterohost_spawn <command...>
+#   Start the server in the background, the way every bootstrap that has to
+#   translate the panel's stop into a signal does - with the signals working.
+#
+#   A script has no job control, so bash starts each background command with
+#   SIGINT and SIGQUIT set to "ignore", and the server inherits that. Whether
+#   the "kill -INT" of a stop path then reaches it depends on the program: one
+#   that installs its own handler (.NET, Unity, Factorio) is fine, one that keeps
+#   an inherited SIG_IGN - a common C idiom, the JVM, Python, a shell wrapper -
+#   never sees it, does not save, and is killed when Wings runs out of patience.
+#   The subshell puts both back to default and execs the command, so $! after
+#   the call is the server's own PID.
+#
+#   stdin is passed through explicitly (a background command would get
+#   /dev/null): redirect the call itself - pterohost_spawn ... <"${FIFO}",
+#   </dev/null - to give the server something else.
+pterohost_spawn() {
+    if declare -F "$1" >/dev/null 2>&1; then
+        # A shell function (the contract tests) cannot be exec'd.
+        ( trap - INT QUIT; "$@" ) <&0 &
+    else
+        ( trap - INT QUIT; exec "$@" ) <&0 &
+    fi
+}
+
 # pterohost_run_with_retry <args...>
 #   Runs the command and retries it when it dies EARLY with output matching a
 #   known-transient pattern. Off by default: START_RETRIES unset or 0 means the
@@ -280,17 +305,31 @@ pterohost_swap_binary() {
 #     START_RETRY_PATTERN extended regex matched against the tail of the output
 #     START_RETRY_GRACE   seconds; an exit later than this is never retried
 #     START_RETRY_DELAY   seconds of backoff, multiplied by the attempt number
+#
+#   Stopping. The server runs as a background child of this function, so a
+#   caller that runs the function in the background and signals it (see
+#   steam-generic) would otherwise hit the function's subshell, not the game:
+#   TERM killed the subshell and orphaned the server, INT was ignored outright.
+#   TERM and INT are forwarded to the server as they are, and a stop is never
+#   mistaken for a transient failure - whatever the output said, no retry.
 pterohost_run_with_retry() {
     local retries="${START_RETRIES:-0}"
     local pattern="${START_RETRY_PATTERN:-}"
     local grace="${START_RETRY_GRACE:-180}"
     local delay="${START_RETRY_DELAY:-10}"
-    local tail_dir tail_file attempt=0 started elapsed status waited
+    local tail_dir tail_file attempt=0 started elapsed status waited saved_traps
 
     tail_dir="$(mktemp -d)"
     tail_file="${tail_dir}/tail"
+    saved_traps="$(trap -p TERM INT)"
+    _PTEROHOST_GAME=""
+    _PTEROHOST_STOP=0
+    trap '_PTEROHOST_STOP=1; [ -n "${_PTEROHOST_GAME}" ] && kill -TERM "${_PTEROHOST_GAME}" 2>/dev/null' TERM
+    trap '_PTEROHOST_STOP=1; [ -n "${_PTEROHOST_GAME}" ] && kill -INT "${_PTEROHOST_GAME}" 2>/dev/null' INT
+    # A RETURN trap outlives the function unless it removes itself, and this
+    # one must not fire again on some later function's return.
     # shellcheck disable=SC2064
-    trap "rm -rf '${tail_dir}'" RETURN
+    trap "rm -rf '${tail_dir}'; trap - TERM INT; ${saved_traps}; trap - RETURN" RETURN
 
     while :; do
         started="${SECONDS}"
@@ -307,10 +346,19 @@ pterohost_run_with_retry() {
         # therefore appears only once complete (written aside, then renamed),
         # and we wait for it. A server that left a child holding its stdout
         # gives no EOF; after 5s that counts as "no match", as it did before.
-        "$@" > >(tee >(tail -c 65536 > "${tail_file}.part" && mv -f "${tail_file}.part" "${tail_file}")) 2>&1
-        status=$?
+        pterohost_spawn "$@" > >(tee >(tail -c 65536 > "${tail_file}.part" && mv -f "${tail_file}.part" "${tail_file}")) 2>&1
+        _PTEROHOST_GAME=$!
+        # wait returns early when a trapped signal arrives; keep waiting until
+        # the server is really gone, then take its own exit code.
+        while :; do
+            wait "${_PTEROHOST_GAME}"
+            status=$?
+            kill -0 "${_PTEROHOST_GAME}" 2>/dev/null || break
+        done
+        _PTEROHOST_GAME=""
         elapsed=$(( SECONDS - started ))
 
+        [ "${_PTEROHOST_STOP}" = 0 ] || return "${status}"
         [ "${attempt}" -lt "${retries}" ] || return "${status}"
         [ "${status}" -ne 0 ] || return 0
         if [ "${elapsed}" -ge "${grace}" ]; then
@@ -330,5 +378,7 @@ pterohost_run_with_retry() {
         attempt=$(( attempt + 1 ))
         pterohost_log "Startup failed after ${elapsed}s on a known transient error; retry ${attempt}/${retries} in $(( delay * attempt ))s."
         sleep "$(( delay * attempt ))"
+        # A stop that arrived during the backoff: do not start the server again.
+        [ "${_PTEROHOST_STOP}" = 0 ] || return "${status}"
     done
 }
