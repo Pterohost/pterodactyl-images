@@ -286,5 +286,137 @@ else
 fi
 
 
+# ---------------------------------------------------------------------------
+# vmArgs: the owner's JVM flags and ZombieBuddy
+# ---------------------------------------------------------------------------
+# The rewrite replaces vmArgs wholesale so the heap follows the plan, which used
+# to mean nothing an owner added survived a restart - and Java-mod frameworks
+# such as ZombieBuddy exist only as -javaagent. What is asserted: with neither
+# variable set the array is exactly what every live server runs today; extra
+# flags land after ours and can never move the heap or the collector; and a
+# -javaagent is only ever emitted for a jar that exists, because one that does
+# not is a JVM that refuses to start.
+#
+# The whole of section 2 is lifted and run against a sandboxed /home/container,
+# so this exercises the shipped jq call rather than the helpers alone.
+
+VMHOME="${SANDBOX}/vmhome"
+sed -n '/^JSON="\/home\/container\/ProjectZomboid64.json"/,/^export MALLOC_ARENA_MAX/p' "${SCRIPT}" \
+    | grep -v '^export MALLOC_ARENA_MAX' \
+    | sed "s|/home/container|${VMHOME}|g" > "${SANDBOX}/vmargs.sh"
+
+VENDOR_JSON='{"mainClass":"zombie/network/GameServer","classpath":["java/.","java/projectzomboid.jar"],"vmArgs":["-Djava.awt.headless=true","-Xmx8g","-Dzomboid.steam=1"]}'
+
+run_vmargs() { # [VAR=value ...] -> prints the resulting vmArgs, one per line; log to ${SANDBOX}/vm.log
+    mkdir -p "${VMHOME}"
+    printf '%s\n' "${VENDOR_JSON}" > "${VMHOME}/ProjectZomboid64.json"
+    rm -f "${VMHOME}/ProjectZomboid64.json.pterohost-orig"
+    ( unset ZOMBOID_EXTRA_JVM_ARGS ZOMBOID_ZOMBIEBUDDY ZOMBOID_MAX_HEAP_MB ZOMBOID_MIN_HEAP_MB ZOMBOID_HEAP_PCT ZOMBOID_GC
+      log() { printf '%s\n' "$*"; }
+      SERVER_MEMORY=4096
+      for kv in "$@"; do export "${kv?}"; done
+      # shellcheck source=/dev/null
+      . "${SANDBOX}/vmargs.sh" ) >"${SANDBOX}/vm.log" 2>&1
+    jq -r '.vmArgs[]' "${VMHOME}/ProjectZomboid64.json"
+}
+
+BASELINE="-Djava.awt.headless=true
+-Xms128m
+-Xmx4096m
+-Dzomboid.steam=1
+-Dzomboid.znetlog=1
+-Djava.library.path=linux64/:natives/
+-Djava.security.egd=file:/dev/urandom
+-XX:-OmitStackTraceInFastThrow
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=50
+-XX:G1PeriodicGCInterval=300000
+-XX:G1PeriodicGCSystemLoadThreshold=0
+-Djava.io.tmpdir=${VMHOME}/.tmp"
+
+echo "with nothing set, vmArgs are exactly what live servers run today"
+GOT="$(run_vmargs)"
+if [ "${GOT}" = "${BASELINE}" ]; then ok "unchanged baseline"; else fail "unchanged baseline"; diff <(echo "${BASELINE}") <(echo "${GOT}"); fi
+GOT="$(run_vmargs ZOMBOID_EXTRA_JVM_ARGS= ZOMBOID_ZOMBIEBUDDY=off)"
+if [ "${GOT}" = "${BASELINE}" ]; then ok "empty / off are the baseline too"; else fail "empty / off are the baseline too"; fi
+if [ "$(jq -c '{mainClass, classpath}' "${VMHOME}/ProjectZomboid64.json")" = '{"mainClass":"zombie/network/GameServer","classpath":["java/.","java/projectzomboid.jar"]}' ]; then
+    ok "classpath and mainClass untouched"
+else
+    fail "classpath and mainClass untouched"
+fi
+
+echo "accepted flags are appended after ours"
+GOT="$(run_vmargs 'ZOMBOID_EXTRA_JVM_ARGS=-Dfoo.bar=1   -XX:+UnlockDiagnosticVMOptions -XX:ActiveProcessorCount=4')"
+WANT="${BASELINE}
+-Dfoo.bar=1
+-XX:+UnlockDiagnosticVMOptions
+-XX:ActiveProcessorCount=4"
+if [ "${GOT}" = "${WANT}" ]; then ok "-D and -XX: appended in order"; else fail "-D and -XX: appended in order"; diff <(echo "${WANT}") <(echo "${GOT}"); fi
+
+echo "nothing can move the heap, the collector or what the image sets"
+HOSTILE='-Xmx64g -Xms64g -Xss1m -XX:MaxHeapSize=99g -XX:MaxRAMPercentage=90 -XX:+UseParallelGC -XX:-UseG1GC -XX:Flags=x -XX:VMOptionsFile=x -Djava.library.path=/x -Djava.io.tmpdir=/tmp -Dzomboid.steam=0 -agentlib:jdwp=transport=dt_socket -agentpath:/x.so -cp /x --add-opens=java.base/java.lang=ALL-UNNAMED'
+GOT="$(run_vmargs "ZOMBOID_EXTRA_JVM_ARGS=${HOSTILE}")"
+if [ "${GOT}" = "${BASELINE}" ]; then ok "every hostile flag dropped"; else fail "every hostile flag dropped"; diff <(echo "${BASELINE}") <(echo "${GOT}"); fi
+if [ "$(grep -c '^-Xmx' <<< "${GOT}")" = 1 ] && grep -qx -- '-Xmx4096m' <<< "${GOT}"; then ok "our -Xmx is the only one"; else fail "our -Xmx is the only one"; fi
+if [ "$(grep -c 'ZOMBOID_EXTRA_JVM_ARGS: dropped' "${SANDBOX}/vm.log")" = 17 ]; then ok "each drop is logged"; else fail "each drop is logged ($(grep -c 'dropped' "${SANDBOX}/vm.log"))"; fi
+
+echo "nothing is evaluated"
+PWNED="${SANDBOX}/pwned"
+# shellcheck disable=SC2016
+GOT="$(run_vmargs "ZOMBOID_EXTRA_JVM_ARGS=-Da=\$(touch ${PWNED}) -Db=\`touch ${PWNED}\` -Dc=1;touch -Dd=\"x\" -De='y' -Df=\\x -Dg=* -Dh=\$HOME -Di=]+[\"-Xmx1g\"]")"
+if [ -e "${PWNED}" ]; then fail "no command substitution ran"; else ok "no command substitution ran"; fi
+WANT="${BASELINE}
+-Dc=1;touch"
+if [ "${GOT}" = "${WANT}" ]; then ok "only the plain-character token survives"; else fail "only the plain-character token survives"; diff <(echo "${WANT}") <(echo "${GOT}"); fi
+if jq -e '.vmArgs | all(type == "string")' "${VMHOME}/ProjectZomboid64.json" >/dev/null; then ok "the json stays an array of strings"; else fail "the json stays an array of strings"; fi
+
+echo "-javaagent only for a jar that exists under /home/container"
+mkdir -p "${VMHOME}/agents"
+: > "${VMHOME}/agents/My.jar"
+: > "${VMHOME}/Top.jar"
+GOT="$(run_vmargs "ZOMBOID_EXTRA_JVM_ARGS=-javaagent:agents/My.jar=a=1,b=2 -javaagent:${VMHOME}/Top.jar -javaagent:Missing.jar -javaagent:../vmhome/Top.jar -javaagent:agents/../Top.jar -javaagent:./Top.jar -javaagent:/etc/passwd.jar -javaagent:agents/notajar")"
+WANT="${BASELINE}
+-javaagent:${VMHOME}/agents/My.jar=a=1,b=2
+-javaagent:${VMHOME}/Top.jar"
+if [ "${GOT}" = "${WANT}" ]; then ok "relative made absolute, outside / '..' / missing dropped"; else fail "relative made absolute, outside / '..' / missing dropped"; diff <(echo "${WANT}") <(echo "${GOT}"); fi
+
+echo "ZombieBuddy: no jar on disk, no agent - the server still boots"
+ZB_LIBS="${VMHOME}/steamapps/workshop/content/108600/3619862853/mods/ZombieBuddy/libs"
+rm -rf "${VMHOME}/steamapps" "${VMHOME}/ZombieBuddy.jar"
+GOT="$(run_vmargs ZOMBOID_ZOMBIEBUDDY=prompt)"
+if [ "${GOT}" = "${BASELINE}" ]; then ok "no -javaagent without the jar"; else fail "no -javaagent without the jar"; fi
+if grep -q 'Restart once' "${SANDBOX}/vm.log"; then ok "the owner is told to restart"; else fail "the owner is told to restart"; fi
+
+echo "ZombieBuddy: the Workshop jar is copied and loaded once"
+mkdir -p "${ZB_LIBS}"
+printf 'v1' > "${ZB_LIBS}/ZombieBuddy.jar"
+ZB_ARG="-javaagent:${VMHOME}/ZombieBuddy.jar=frontend=console,policy=prompt,config_dir=${VMHOME}/.zombie_buddy"
+GOT="$(run_vmargs ZOMBOID_ZOMBIEBUDDY=prompt "ZOMBOID_EXTRA_JVM_ARGS=-javaagent:ZombieBuddy.jar -Dx=1")"
+WANT="${BASELINE}
+${ZB_ARG}
+-Dx=1"
+if [ "${GOT}" = "${WANT}" ]; then ok "one agent, before the extra flags, duplicate dropped"; else fail "one agent, before the extra flags, duplicate dropped"; diff <(echo "${WANT}") <(echo "${GOT}"); fi
+if [ "$(cat "${VMHOME}/ZombieBuddy.jar")" = v1 ]; then ok "jar copied out of the Workshop tree"; else fail "jar copied out of the Workshop tree"; fi
+if [ -d "${VMHOME}/.zombie_buddy" ]; then ok "config_dir created"; else fail "config_dir created"; fi
+GOT="$(run_vmargs ZOMBOID_ZOMBIEBUDDY=prompt)"
+if [ "$(grep -c -- '-javaagent' <<< "${GOT}")" = 1 ]; then ok "a second boot does not duplicate it"; else fail "a second boot does not duplicate it"; fi
+
+echo "ZombieBuddy: a Workshop update refreshes the copy"
+sleep 0.05
+printf 'v2' > "${ZB_LIBS}/ZombieBuddy.jar"
+run_vmargs ZOMBOID_ZOMBIEBUDDY=allow-all > "${SANDBOX}/zb.out"
+if [ "$(cat "${VMHOME}/ZombieBuddy.jar")" = v2 ]; then ok "updated jar replaces the copy"; else fail "updated jar replaces the copy"; fi
+if grep -qx -- "-javaagent:${VMHOME}/ZombieBuddy.jar=frontend=console,policy=allow-all,config_dir=${VMHOME}/.zombie_buddy" "${SANDBOX}/zb.out"; then ok "policy passed through"; else fail "policy passed through"; fi
+
+echo "ZombieBuddy: a copy already on disk still loads if the Workshop tree is gone"
+rm -rf "${VMHOME}/steamapps"
+GOT="$(run_vmargs ZOMBOID_ZOMBIEBUDDY=deny-new)"
+if grep -q -- '-javaagent:.*policy=deny-new' <<< "${GOT}"; then ok "existing copy used"; else fail "existing copy used"; fi
+
+echo "ZombieBuddy: an unknown mode loads nothing"
+GOT="$(run_vmargs 'ZOMBOID_ZOMBIEBUDDY=yes')"
+if [ "${GOT}" = "${BASELINE}" ]; then ok "unknown mode ignored"; else fail "unknown mode ignored"; fi
+
+
 [ "${FAILED}" -eq 0 ] && echo "PASS" || echo "FAILURES"
 exit "${FAILED}"
