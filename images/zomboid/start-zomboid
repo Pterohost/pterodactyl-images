@@ -181,6 +181,171 @@ else
     JVM_TMPDIR=""
 fi
 
+# >>> zomboid-jvm-extra
+# The owner's own JVM flags. The vmArgs rewrite below replaces the array
+# wholesale - that is how the heap stays tied to the plan - so before this block
+# existed nothing an owner put into ProjectZomboid64.json survived a restart.
+# Java-mod frameworks need exactly that: ZombieBuddy (Workshop 3619862853) is a
+# Java agent and only works with -javaagent on the JVM command line. Both
+# functions print the arguments they accept one per line and log to stderr, so
+# their output can be collected straight into the jq call.
+ZOMBOID_HOME="/home/container"
+ZOMBOID_ZB_WORKSHOP="${ZOMBOID_HOME}/steamapps/workshop/content/108600/3619862853"
+ZOMBOID_ZB_JAR="${ZOMBOID_HOME}/ZombieBuddy.jar"
+ZOMBOID_ZB_CONFIG="${ZOMBOID_HOME}/.zombie_buddy"
+
+# zomboid_zombiebuddy_agent
+#   ZOMBOID_ZOMBIEBUDDY = off | prompt | deny-new | allow-all (ZombieBuddy's own
+#   policy names for Java-mod jars it has not seen approved before).
+#
+#   The agent jar lives in the Workshop item, which the game downloads itself
+#   once it is already running - so on the first boot after subscribing it is
+#   not on disk yet. -javaagent naming a missing file is not a warning, it is
+#   "Error opening zip file" and a JVM that refuses to start, i.e. a boot loop.
+#   The agent is therefore added only when the jar exists, and the owner is told
+#   to restart once otherwise.
+#
+#   The copy outside the Workshop tree is refreshed from it on every boot, so a
+#   mod update cannot leave a stale agent behind the new Lua half, and Steam
+#   rewriting the Workshop file can never touch a jar the running JVM has open.
+#
+#   frontend=console: on a dedicated server ZombieBuddy asks for approval on
+#   stdin, which is the panel console here. config_dir is explicit because
+#   user.home is not reliable for the uid Wings runs the container as.
+zomboid_zombiebuddy_agent() {
+    local mode="${ZOMBOID_ZOMBIEBUDDY:-off}" src
+    case "${mode}" in
+        ""|off) return 0 ;;
+        prompt|deny-new|allow-all) ;;
+        *) log "WARN: ZOMBOID_ZOMBIEBUDDY='${mode}' is not off/prompt/deny-new/allow-all - ZombieBuddy not loaded." >&2; return 0 ;;
+    esac
+
+    # Newest of whatever libs/ZombieBuddy.jar the item ships (root or a
+    # versioned directory such as 42/).
+    src="$(find "${ZOMBOID_ZB_WORKSHOP}/mods" -maxdepth 4 -type f -path '*/libs/ZombieBuddy.jar' \
+               -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)"
+
+    if [ -n "${src}" ] && ! cmp -s "${src}" "${ZOMBOID_ZB_JAR}"; then
+        if cp -f "${src}" "${ZOMBOID_ZB_JAR}.tmp.$$" 2>/dev/null \
+           && mv -f "${ZOMBOID_ZB_JAR}.tmp.$$" "${ZOMBOID_ZB_JAR}"; then
+            log "ZombieBuddy.jar refreshed from the Workshop item." >&2
+        else
+            rm -f "${ZOMBOID_ZB_JAR}.tmp.$$"
+            log "WARN: could not copy ${src} to ${ZOMBOID_ZB_JAR}." >&2
+        fi
+    fi
+
+    if [ ! -f "${ZOMBOID_ZB_JAR}" ]; then
+        log "WARN: ZombieBuddy is enabled but its jar is not on disk yet - the server downloads Workshop item 3619862853 during this boot. Restart once it has finished loading." >&2
+        return 0
+    fi
+
+    mkdir -p "${ZOMBOID_ZB_CONFIG}" 2>/dev/null || true
+    log "ZombieBuddy agent enabled (policy=${mode})." >&2
+    printf '%s\n' "-javaagent:${ZOMBOID_ZB_JAR}=frontend=console,policy=${mode},config_dir=${ZOMBOID_ZB_CONFIG}"
+}
+
+# zomboid_extra_jvm_args
+#   ZOMBOID_EXTRA_JVM_ARGS, space-separated. Only three shapes are accepted -
+#   -D<prop>[=value], -XX:[+-]Name / -XX:Name=value and -javaagent:<jar>[=opts]
+#   - and within them anything that would undo what this script sets is dropped
+#   with a warning rather than passed on:
+#     - the heap (-X*, *HeapSize, *RAM*): -Xmx is what the customer bought;
+#     - the collector (-XX:[+-]Use*GC): it is ZOMBOID_GC's, and two collectors
+#       on one command line is a JVM that does not start;
+#     - option files (-XX:Flags, -XX:VMOptionsFile), which would let a file
+#       bring back everything above;
+#     - the properties this script sets itself (last -D wins in the JVM);
+#     - -javaagent outside /home/container, with "..", or naming a file that
+#       does not exist (see zomboid_zombiebuddy_agent for why that matters).
+#   The panel rule restricts the characters as well; the same set is checked
+#   here so a value that reached the environment some other way is held to it.
+#   Nothing is ever evaluated: read -a splits without globbing and the tokens
+#   reach jq as positional strings.
+zomboid_extra_jvm_args() {
+    local raw="${ZOMBOID_EXTRA_JVM_ARGS:-}" tok name path rest
+    local -a toks=()
+    [ -n "${raw}" ] || return 0
+
+    IFS=$' \t\n' read -r -d '' -a toks <<< "${raw}" || true
+
+    for tok in "${toks[@]}"; do
+        if ! [[ "${tok}" =~ ^[A-Za-z0-9_.,:\;=+/@-]+$ ]]; then
+            log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped an argument with characters outside [A-Za-z0-9 _.,:;=+/@-]." >&2
+            continue
+        fi
+        case "${tok}" in
+            -XX:*)
+                name="${tok#-XX:}"
+                name="${name#[+-]}"
+                name="${name%%=*}"
+                if ! [[ "${tok}" =~ ^-XX:([+-][A-Za-z0-9_]+|[A-Za-z0-9_]+=.+)$ ]]; then
+                    log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped malformed ${tok}." >&2
+                    continue
+                fi
+                case "${name}" in
+                    *HeapSize|*RAM*|Use*GC|Flags|VMOptionsFile)
+                        log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - heap, collector and option files are managed by the image." >&2
+                        continue ;;
+                esac
+                ;;
+            -X*)
+                log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - -X options (heap, stack) are managed by the image." >&2
+                continue ;;
+            -D*)
+                if ! [[ "${tok}" =~ ^-D[A-Za-z0-9_.-]+(=.*)?$ ]]; then
+                    log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped malformed ${tok}." >&2
+                    continue
+                fi
+                name="${tok#-D}"
+                name="${name%%=*}"
+                case "${name}" in
+                    java.awt.headless|java.library.path|java.io.tmpdir|java.security.egd|zomboid.steam|zomboid.znetlog)
+                        log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - this property is set by the image." >&2
+                        continue ;;
+                esac
+                ;;
+            -javaagent:*)
+                rest="${tok#-javaagent:}"
+                path="${rest%%=*}"
+                case "${rest}" in *=*) rest="=${rest#*=}" ;; *) rest="" ;; esac
+                case "/${path}/" in
+                    */../*|*/./*)
+                        log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - no '.' or '..' in agent paths." >&2
+                        continue ;;
+                esac
+                case "${path}" in
+                    "${ZOMBOID_HOME}"/*) ;;
+                    /*)
+                        log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - agents must live under ${ZOMBOID_HOME}." >&2
+                        continue ;;
+                    *) path="${ZOMBOID_HOME}/${path}" ;;
+                esac
+                case "${path}" in
+                    *.jar) ;;
+                    *)
+                        log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - an agent is a .jar." >&2
+                        continue ;;
+                esac
+                if [ ! -f "${path}" ]; then
+                    log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - ${path} does not exist, and the JVM would refuse to start." >&2
+                    continue
+                fi
+                if [ "${ZOMBOID_ZOMBIEBUDDY:-off}" != "off" ] && [ "${path##*/}" = "ZombieBuddy.jar" ]; then
+                    log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - ZombieBuddy is already loaded by ZOMBOID_ZOMBIEBUDDY." >&2
+                    continue
+                fi
+                tok="-javaagent:${path}${rest}"
+                ;;
+            *)
+                log "WARN: ZOMBOID_EXTRA_JVM_ARGS: dropped ${tok} - only -D, -XX: and -javaagent: are accepted." >&2
+                continue ;;
+        esac
+        printf '%s\n' "${tok}"
+    done
+}
+# <<< zomboid-jvm-extra
+
 if [ -f "${JSON}" ] && command -v jq >/dev/null 2>&1; then
     HEAP_MB="$(max_heap_mb)"
     MIN_HEAP_MB="$(min_heap_mb "${HEAP_MB}")"
@@ -226,12 +391,22 @@ if [ -f "${JSON}" ] && command -v jq >/dev/null 2>&1; then
         tmpdir_args="$(jq -nc --arg d "${JVM_TMPDIR}" '["-Djava.io.tmpdir=" + $d]')"
     fi
 
+    extra_list=()
+    mapfile -t extra_list < <(zomboid_zombiebuddy_agent; zomboid_extra_jvm_args)
+    # Fed through stdin, not argv: jq 1.6 still parses a positional that starts
+    # with "-" as one of its own options, even after --args. The tokens cannot
+    # contain a newline, so one per line is lossless.
+    extra_args='[]'
+    if [ "${#extra_list[@]}" -gt 0 ]; then
+        extra_args="$(printf '%s\n' "${extra_list[@]}" | jq -Rnc '[inputs]')" || extra_args='[]'
+    fi
+
     if jq -e . "${JSON}" >/dev/null 2>&1; then
         [ -f "${JSON}.pterohost-orig" ] || cp -a "${JSON}" "${JSON}.pterohost-orig" 2>/dev/null || true
 
         tmp="$(mktemp)"
         jq --argjson heap "${HEAP_MB}" --argjson minheap "${MIN_HEAP_MB}" --argjson gc "${gc_args}" \
-           --argjson tmpdir "${tmpdir_args}" '
+           --argjson tmpdir "${tmpdir_args}" --argjson extra "${extra_args}" '
             .vmArgs = ([
                 "-Djava.awt.headless=true",
                 "-Xms\($minheap)m",
@@ -241,10 +416,11 @@ if [ -f "${JSON}" ] && command -v jq >/dev/null 2>&1; then
                 "-Djava.library.path=linux64/:natives/",
                 "-Djava.security.egd=file:/dev/urandom",
                 "-XX:-OmitStackTraceInFastThrow"
-            ] + $gc + $tmpdir)
+            ] + $gc + $tmpdir + $extra)
         ' "${JSON}" > "${tmp}" 2>/dev/null \
             && cat "${tmp}" > "${JSON}" && rm -f "${tmp}" \
             && log "JVM heap: -Xms${MIN_HEAP_MB}m -Xmx${HEAP_MB}m (plan ${SERVER_MEMORY:-?}m, GC ${GC}); scratch ${JVM_TMPDIR:-/tmp}." \
+            && { [ "${#extra_list[@]}" -eq 0 ] || log "Extra JVM args: ${extra_list[*]}"; } \
             || { rm -f "${tmp}"; log "WARN: could not rewrite ${JSON}; leaving vendor JVM args."; }
     else
         log "WARN: ${JSON} is not valid JSON; leaving it alone."

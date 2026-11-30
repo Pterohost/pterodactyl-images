@@ -113,6 +113,21 @@ startup command is `start-zomboid`. Per boot it:
   `Memory cgroup out of memory: Killed process (ProjectZomboid6)` with nothing
   in the game log, only exit 137 and a wings "crashed state". The same server on
   G1: 2.8 GB of 6 GB, `shmem` 4 MB, no OOM kill;
+- keeps the owner's own JVM flags, which the wholesale `vmArgs` rewrite above
+  used to drop on every boot. `ZOMBOID_EXTRA_JVM_ARGS` (space-separated) is
+  appended after ours and accepts only `-D<prop>[=value]`, `-XX:` options and
+  `-javaagent:<jar>[=opts]`; anything touching the heap, the collector, option
+  files or a property the image sets is dropped with a warning, and an agent
+  must be an existing `.jar` under `/home/container` - a `-javaagent` naming a
+  missing file is a JVM that refuses to start. `ZOMBOID_ZOMBIEBUDDY`
+  (`off` | `prompt` | `deny-new` | `allow-all`) loads the
+  [ZombieBuddy](https://steamcommunity.com/sharedfiles/filedetails/?id=3619862853)
+  Java-mod agent: the jar is copied out of the Workshop item on every boot (so
+  a mod update never leaves a stale agent), added only once it exists - the
+  game downloads it during its first boot, so that boot runs without it - and
+  started with `frontend=console`, so ZombieBuddy's approval questions for new
+  Java-mod jars are answered from the panel console. Approvals persist in
+  `/home/container/.zombie_buddy/mod_approvals.json`;
 - writes `DefaultPort`, `UDPPort`, `RCONPort`, `RCONPassword`, `PublicName` and
   `MaxPlayers` into `<server>.ini` from the egg variables, leaving every
   gameplay key the owner tuned alone. RCON matters because Zomboid's A2S reply
