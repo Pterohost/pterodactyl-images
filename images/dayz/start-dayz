@@ -74,6 +74,14 @@ if [ -n "${ALL_MODS}" ]; then
     pterohost_mods_fix_meta $(printf '%s' "${ALL_MODS}" | tr ';' ' ' | sed 's#[^ ][^ ]*#/home/container/&#g')
 fi
 
+# Every client mod's key has to be in keys/, or verifySignatures = 2 kicks each
+# player with "Missing PBO". Hand-uploaded mods and a cleared keys/ folder are
+# not covered by the Workshop download, so this runs on every boot.
+if [ -n "${CLIENT_MODS}" ]; then
+    # shellcheck disable=SC2086
+    pterohost_mods_sync_keys /home/container/keys $(printf '%s' "${CLIENT_MODS}" | tr ';' ' ' | sed 's#[^ ][^ ]*#/home/container/&#g')
+fi
+
 # ---------------------------------------------------------------------------
 # Keep serverDZ.cfg's ports in step with the panel's allocations.
 # ---------------------------------------------------------------------------

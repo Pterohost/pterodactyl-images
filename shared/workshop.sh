@@ -287,6 +287,55 @@ pterohost_workshop_remote_mtimes() {
     return 0
 }
 
+# pterohost_mods_sync_keys <keys_dir> <mod_dir> [<mod_dir>...]
+#   Make sure every .bikey a mod ships is in keys/. Runs on every boot.
+#
+#   With verifySignatures = 2 a client is kicked with "Missing PBO" for any
+#   signed mod whose key is not in keys/. The keys used to be copied only when
+#   the Workshop sync downloaded a mod, so three cases left a server kicking
+#   every player: a hand-uploaded mod (@CF over SFTP), a keys/ folder the owner
+#   cleared, and a mod that was already current. Measured 2026-12-02 on DayZ
+#   service 9802: @CF on disk, its key missing, every join refused.
+#
+#   A key counts as present when keys/ holds a file with the same content under
+#   any name - owners rename keys, and the case of the name differs after
+#   MODS_LOWERCASE. Two mods may ship different keys under one file name
+#   (qllip.bikey, service 9357): the copy then goes beside the existing file as
+#   <mod>_<name> instead of over it, because overwriting breaks the other mod.
+#   Never fatal.
+pterohost_mods_sync_keys() {
+    local keys="$1" dir key base mod target
+    shift
+
+    mkdir -p "${keys}" 2>/dev/null || return 0
+
+    for dir in "$@"; do
+        [ -d "${dir}" ] || continue
+        mod="$(basename "${dir}")"
+        mod="${mod#@}"
+        while IFS= read -r -d '' key; do
+            pterohost_key_present "${keys}" "${key}" && continue
+            base="$(basename "${key}")"
+            target="${keys}/${base}"
+            [ -e "${target}" ] && target="${keys}/${mod}_${base}"
+            if cp -f "${key}" "${target}" 2>/dev/null; then
+                pterohost_log "Key $(basename "${target}") copied into keys/ from @${mod}."
+            fi
+        done < <(find "${dir}" -maxdepth 3 -type f -iname '*.bikey' -print0 2>/dev/null)
+    done
+    return 0
+}
+
+# pterohost_key_present <keys_dir> <key_file>
+#   True when keys/ already holds a file with the same bytes, under any name.
+pterohost_key_present() {
+    local keys="$1" key="$2" have
+    while IFS= read -r -d '' have; do
+        cmp -s "${key}" "${have}" && return 0
+    done < <(find "${keys}" -maxdepth 1 -type f -iname '*.bikey' -print0 2>/dev/null)
+    return 1
+}
+
 # pterohost_workshop_download <game_appid> <id>
 #   One item, with the same retry budget as the server update.
 pterohost_workshop_download() {
@@ -332,8 +381,7 @@ pterohost_workshop_download() {
             # mod is the one place we know the paths came straight off Windows.
             pterohost_mods_lowercase "/home/container/@${id}"
 
-            mkdir -p /home/container/keys
-            find "/home/container/@${id}" -iname '*.bikey' -type f -exec cp -f {} /home/container/keys/ \; 2>/dev/null
+            pterohost_mods_sync_keys /home/container/keys "/home/container/@${id}"
 
             pterohost_log "Mod ${id} installed."
             return 0

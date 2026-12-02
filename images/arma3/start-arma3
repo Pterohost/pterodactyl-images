@@ -130,6 +130,13 @@ if [ -n "${ALL_MODS}" ]; then
     pterohost_mods_fix_meta $(printf '%s' "${ALL_MODS}" | tr ';' ' ' | sed 's#[^ ][^ ]*#/home/container/&#g')
 fi
 
+# Same as DayZ: with verifySignatures the server refuses every player whose
+# signed mod has no key in keys/, and only a Workshop download used to copy it.
+if [ -n "${CLIENT_MODS}" ]; then
+    # shellcheck disable=SC2086
+    pterohost_mods_sync_keys /home/container/keys $(printf '%s' "${CLIENT_MODS}" | tr ';' ' ' | sed 's#[^ ][^ ]*#/home/container/&#g')
+fi
+
 # The base command, used only when the panel did not supply one (an egg that
 # still reads "start-arma3" and nothing else).
 args=(
