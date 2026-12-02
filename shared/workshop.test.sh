@@ -200,6 +200,38 @@ check "a missing meta.cpp is created with the folder id" \
 check "a mod directory that does not exist is skipped without error" \
     "0" "$(pterohost_mods_fix_meta "${TMP}/@nope" >/dev/null 2>&1; echo $?)"
 
+# --- keys: every loaded mod's .bikey must be in keys/ -----------------------
+# verifySignatures = 2 kicks a client with "Missing PBO" for any signed mod
+# whose key is not in keys/. The keys used to be copied only when the Workshop
+# sync downloaded a mod, so a hand-uploaded @CF, or a keys/ folder cleared by
+# the owner, left the server kicking every player (2026-12-02, DayZ service
+# 9802). Two mods can also ship different keys under one file name (qllip.bikey
+# on service 9357); overwriting one with the other breaks the first mod.
+K="${TMP}/keystest"
+mkdir -p "${K}/keys" "${K}/@CF/Keys" "${K}/@111/keys" "${K}/@222/key" "${K}/@333/keys"
+printf 'cf-key' > "${K}/@CF/Keys/Jacob_Mango_V3.bikey"
+printf 'qllip-a' > "${K}/@111/keys/qllip.bikey"
+printf 'qllip-b' > "${K}/@222/key/qllip.bikey"
+printf 'same' > "${K}/@333/keys/same.bikey"
+printf 'same' > "${K}/keys/Same_Other_Name.bikey"
+
+pterohost_mods_sync_keys "${K}/keys" "${K}/@CF" "${K}/@111" "${K}/@222" "${K}/@333" "${K}/@missing" >/dev/null
+
+check "a hand-uploaded mod's key is copied into keys/" \
+    "cf-key" "$(cat "${K}/keys/Jacob_Mango_V3.bikey" 2>/dev/null)"
+check "the first key of a shared file name keeps the name" \
+    "qllip-a" "$(cat "${K}/keys/qllip.bikey" 2>/dev/null)"
+check "a different key under a taken name is kept beside it, not over it" \
+    "qllip-b" "$(cat "${K}/keys/222_qllip.bikey" 2>/dev/null)"
+check "a key already present under another name is not copied again" \
+    "1" "$(ls "${K}/keys" | grep -ci same)"
+check "a second run copies nothing" \
+    "" "$(pterohost_mods_sync_keys "${K}/keys" "${K}/@CF" "${K}/@111" "${K}/@222" "${K}/@333")"
+check "the run never fails" \
+    "0" "$(pterohost_mods_sync_keys "${K}/nokeys" "${K}/@nope" >/dev/null 2>&1; echo $?)"
+check "a missing keys/ folder is created" \
+    "cf-key" "$(cat "${K}/nokeys/Jacob_Mango_V3.bikey" 2>/dev/null; pterohost_mods_sync_keys "${K}/nokeys" "${K}/@CF" >/dev/null; cat "${K}/nokeys/Jacob_Mango_V3.bikey")"
+
 # --- update detection: Steam Web API first, changelog page as fallback ------
 # The changelog page answers 429 after a handful of requests (2026-10-17,
 # node03/node10), which froze every installed mod. The sync now asks
