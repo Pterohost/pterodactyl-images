@@ -382,3 +382,32 @@ pterohost_run_with_retry() {
         [ "${_PTEROHOST_STOP}" = 0 ] || return "${status}"
     done
 }
+
+# pterohost_prune_old_logs <dir> <days>
+#   Delete *.log files directly in <dir> last written more than <days> days ago.
+#
+#   Source engines (srcds for Garry's Mod, CS2) open a new log file on every map
+#   change and every start and never delete one: on the fleet that is a median
+#   6 MiB a month per server, up to ~300 MiB and thousands of files on servers
+#   whose addons log every action - all of it counted against the owner's disk.
+#   <days> comes from LOG_KEEP_DAYS; 0 or empty keeps everything. Runs once per
+#   boot, so the file the server is about to write is never touched.
+#
+#   Only regular files at the top of <dir>: no subdirectories, no symlinks (find
+#   never follows them here), and nothing at all when <dir> is itself a symlink.
+pterohost_prune_old_logs() {
+    local dir="$1" days="${2:-}" n
+    case "${days}" in
+        '' | 0) return 0 ;;
+        *[!0-9]*)
+            pterohost_log "WARN: LOG_KEEP_DAYS='${days}' is not a whole number of days - old logs kept."
+            return 0
+            ;;
+    esac
+    [ -d "${dir}" ] && [ ! -L "${dir}" ] || return 0
+    n=$(find "${dir}" -maxdepth 1 -type f -name '*.log' -mtime +"${days}" -print -delete 2>/dev/null | wc -l)
+    if [ "${n}" -gt 0 ]; then
+        pterohost_log "Removed ${n} log file(s) older than ${days} days from ${dir} (LOG_KEEP_DAYS=0 keeps them)."
+    fi
+    return 0
+}

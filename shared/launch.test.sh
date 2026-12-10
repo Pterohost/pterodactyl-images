@@ -233,5 +233,47 @@ kill -KILL "${HELPER}" 2>/dev/null; wait "${HELPER}" 2>/dev/null
 rm -f "${RETRY_LOG}"
 unset START_RETRY_PATTERN START_RETRY_GRACE START_RETRY_DELAY
 
+# --- pterohost_prune_old_logs ---------------------------------------------
+LOGBOX="$(mktemp -d)"
+prune_box() { # fresh tree: two old logs, one new, an old non-log, an old log one level down
+    rm -rf "${LOGBOX:?}"/*
+    mkdir -p "${LOGBOX}/logs/sub" "${LOGBOX}/elsewhere"
+    for f in logs/L-old1.log logs/L-old2.log logs/notes.txt logs/sub/L-deep.log elsewhere/target.log; do
+        : > "${LOGBOX}/${f}"; touch -d '40 days ago' "${LOGBOX}/${f}"
+    done
+    : > "${LOGBOX}/logs/L-new.log"
+    ln -s "${LOGBOX}/elsewhere/target.log" "${LOGBOX}/logs/L-link.log"
+    touch -h -d '40 days ago' "${LOGBOX}/logs/L-link.log"
+}
+left() { (cd "${LOGBOX}" && find . \( -type f -o -type l \) | sort | tr '\n' ' '); }
+
+prune_box
+OUT="$(pterohost_prune_old_logs "${LOGBOX}/logs" 30)"
+check "prune: only old *.log at the top level go, symlinks stay" \
+    "./elsewhere/target.log ./logs/L-link.log ./logs/L-new.log ./logs/notes.txt ./logs/sub/L-deep.log " "$(left)"
+case "${OUT}" in *"Removed 2 log file(s)"*) R=1 ;; *) R=0 ;; esac
+check "prune: says how many it removed" "1" "${R}"
+
+for KEEP in 0 "" 30d -1; do
+    prune_box
+    pterohost_prune_old_logs "${LOGBOX}/logs" "${KEEP}" >/dev/null
+    check "prune: LOG_KEEP_DAYS='${KEEP}' keeps everything" \
+        "./elsewhere/target.log ./logs/L-link.log ./logs/L-new.log ./logs/L-old1.log ./logs/L-old2.log ./logs/notes.txt ./logs/sub/L-deep.log " "$(left)"
+done
+
+prune_box
+pterohost_prune_old_logs "${LOGBOX}/logs" 60 >/dev/null
+check "prune: nothing older than the limit, nothing removed" \
+    "./elsewhere/target.log ./logs/L-link.log ./logs/L-new.log ./logs/L-old1.log ./logs/L-old2.log ./logs/notes.txt ./logs/sub/L-deep.log " "$(left)"
+
+prune_box
+rm -rf "${LOGBOX}/logs"; ln -s "${LOGBOX}/elsewhere" "${LOGBOX}/logs"
+pterohost_prune_old_logs "${LOGBOX}/logs" 30 >/dev/null
+check "prune: a symlinked log directory is not followed" "./elsewhere/target.log ./logs " "$(left)"
+
+pterohost_prune_old_logs "${LOGBOX}/missing" 30 >/dev/null
+check "prune: a missing directory is fine" "0" "$?"
+rm -rf "${LOGBOX}"
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [ "${FAIL}" -eq 0 ]

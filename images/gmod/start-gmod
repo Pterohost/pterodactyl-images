@@ -249,9 +249,16 @@ fi
 [ -n "${SV_PURE:-}" ] && pterohost_append_if_absent +sv_pure +sv_pure "${SV_PURE}"
 [ -n "${SERVER_REGION:-}" ] && [ "${SERVER_REGION}" != "255" ] && pterohost_append_if_absent +sv_region +sv_region "${SERVER_REGION}"
 
+# The server log (garrysmod/logs/), which pterohost-fastlane reads to tell
+# Steam-validated players from flood traffic. sv_logflush 1 so a join reaches
+# the file when it happens, not when a buffer fills; sv_logecho 0 so the console
+# does not show every line twice. server.cfg runs after the command line and
+# can still override any of these.
 if [ "${SERVER_LOG:-0}" = "1" ]; then
-    pterohost_append_if_absent +sv_logfile +sv_logecho 1 +sv_logfile 1 +log on +sv_logflush 1
+    pterohost_append_if_absent +sv_logfile +sv_logecho 0 +sv_logfile 1 +log on +sv_logflush 1
 fi
+# srcds never deletes a log: one file per map and per start, for ever.
+pterohost_prune_old_logs garrysmod/logs "${LOG_KEEP_DAYS:-30}"
 
 # ---------------------------------------------------------------------------
 # Performance.

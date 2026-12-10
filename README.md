@@ -322,6 +322,13 @@ All of these replace third-party images the panel could not fix. Each is a
   keeps advertising the allocated port - so players cannot connect and the
   status query reads whatever else answers there. Opt out with
   `SRCDS_STRICT_BIND=0`.
+
+  `SERVER_LOG=1` turns on the srcds server log (`garrysmod/logs/`) with
+  `sv_logflush 1` and without echoing it to the console (`sv_logecho 0`);
+  pterohost-fastlane reads it to tell Steam-validated players from flood
+  traffic. srcds never deletes a log file - it opens one per map and per
+  start - so every boot removes `*.log` files there older than
+  `LOG_KEEP_DAYS` days (default 30; `0` keeps everything).
 - **`cs2`** - the one image not built on `steamcmd_base`. Valve builds CS2
   against the Steam Runtime 3 container and `game/cs2.sh` expects it, so this
   starts from `registry.gitlab.steamos.cloud/steamrt/sniper/platform` with
@@ -333,6 +340,10 @@ All of these replace third-party images the panel could not fix. Each is a
   and the file does not mention `csgo/addons/metamod` at all (a commented-out
   line counts as the owner's choice). `METAMOD_AUTOPATCH=0` leaves the file
   alone - for servers whose outdated plugins crash the game once Metamod loads.
+  Every boot removes `game/csgo/logs/*.log` older than `LOG_KEEP_DAYS` days
+  (default 30; `0` keeps everything): the egg runs every server with
+  `log on`, and CS2 opens a new file per map and per start without ever
+  deleting one.
 - **`cs16`** - Counter-Strike 1.6 on the app-90 dedicated server, with optional
   Metamod and AMX Mod X.
 
