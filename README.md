@@ -56,7 +56,7 @@ Keep Pterodactyl egg exports in the internal panel repository; do not commit
 | `dayz` | DayZ | `steamcmd_base` | amd64 | Steam app `223350`, **authenticated depot**. Syncs `steamQueryPort`. |
 | `arma3` | Arma 3 | `steamcmd_base` | amd64 | Steam app `233780`, **authenticated depot**. |
 | `cs16` | Counter-Strike 1.6 (GoldSrc) | `steamcmd_base` | amd64 | Steam app `90`. Optional Metamod-P and AMX Mod X. ReHLDS swap declines itself on the current depot - see below. |
-| `source` | Source dedicated server (srcds) | `steamcmd_base` | amd64 | TF2, CS:S, DoD:S, HL2:DM, Left 4 Dead 2, Insurgency, Black Mesa. Game picked by `SRCDS_APPID` + `SRCDS_GAME`. Unlike the upstream egg, **slots are settable** (`MAX_PLAYERS`), plus tickrate, SourceTV and hidden GSLT/RCON. |
+| `source` | Source dedicated server (srcds) | `steamcmd_base` | amd64 | TF2, CS:S, DoD:S, HL2:DM, Left 4 Dead 2, Insurgency, Black Mesa. Game picked by `SRCDS_APPID` + `SRCDS_GAME`. Unlike the upstream egg, **slots are settable** (`MAX_PLAYERS`), plus tickrate, SourceTV and hidden GSLT/RCON. Server log on by default (`+log on`, `sv_logflush 1`, no console echo) into `<SRCDS_GAME>/logs/` unless the owner passes `+log` or turns it off in `server.cfg`; boots prune `*.log` older than `LOG_KEEP_DAYS` (30, `0` keeps all). |
 | `terraria` | Terraria: vanilla, TShock, tModLoader | `ghcr.io/pelican-eggs/yolks:dotnet_9` | amd64 | Not a Steam app. Ships .NET 8 **and** 9 - TShock 6.1 needs 9, tModLoader is built for 8. Core picked by `TERRARIA_CORE`. |
 | `barotrauma` | Barotrauma dedicated server | `steamcmd_base` | amd64 | Steam app `1026340`. Writes the allocated port into `serversettings.xml` (root attributes) - upstream left every server on 27015. Caps players at the engine limit of 16. |
 | `squad` | Squad dedicated server | `steamcmd_base` | amd64 | Steam app `403240`, ~14 GB download. Game, query and RCON ports all come from allocations - upstream classified Squad into the `source` port family, which hands out none of the extras, so the player counter could never work. |
@@ -346,6 +346,12 @@ All of these replace third-party images the panel could not fix. Each is a
   deleting one.
 - **`cs16`** - Counter-Strike 1.6 on the app-90 dedicated server, with optional
   Metamod and AMX Mod X.
+
+  Every start runs with the server log on (`+log on`, `+sv_logecho 0`, into
+  `<HLDS_GAME>/logs/`) unless the owner passes `+log` themselves or turns it
+  off in `server.cfg`; pterohost-fastlane reads it to tell Steam-validated
+  players from flood traffic. Every boot removes `*.log` there older than
+  `LOG_KEEP_DAYS` days (default 30; `0` keeps everything).
 
   `cstrike/liblist.gam` names the shared object the engine loads as the game
   library, and it is the one file here that can make a server permanently

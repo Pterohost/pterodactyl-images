@@ -83,6 +83,9 @@ jobs:
       - name: shared/datconf.test.sh
         run: bash shared/datconf.test.sh
 
+      - name: shared/serverlog.test.sh
+        run: bash shared/serverlog.test.sh
+
       - name: images/zomboid/start-zomboid.test.sh
         run: bash images/zomboid/start-zomboid.test.sh
 
