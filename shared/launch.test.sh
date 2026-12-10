@@ -233,6 +233,34 @@ kill -KILL "${HELPER}" 2>/dev/null; wait "${HELPER}" 2>/dev/null
 rm -f "${RETRY_LOG}"
 unset START_RETRY_PATTERN START_RETRY_GRACE START_RETRY_DELAY
 
+# --- retry: the RETURN trap cleans up and restores the caller's traps -----
+# With no caller traps the restore string used to read "...; ; trap - RETURN":
+# bash rejected it at return, skipped the whole cleanup and printed a syntax
+# error on every later return (seen on a live Reforger server).
+trap_box() { # <caller traps: none|set>  -> "syntax errors|RETURN traps left|TERM|INT"
+    (
+        trap - TERM INT
+        if [ "$1" = set ]; then
+            trap 'echo caller-term' TERM
+            trap 'echo caller-int' INT
+        fi
+        before_term="$(trap -p TERM)"; before_int="$(trap -p INT)"
+        err="$(START_RETRIES=0 pterohost_run_with_retry true 2>&1 >/dev/null)"
+        after_ok() { [ "$(trap -p "$1")" = "$2" ] && echo same || echo changed; }
+        # The temp dir is not checked: the async tail writer can recreate a
+        # file in it while the trap removes it (an older race, harmless).
+        printf '%s|%s|%s|%s' \
+            "$(printf '%s' "${err}" | grep -c 'syntax error')" \
+            "$(trap -p RETURN | wc -l)" \
+            "$(after_ok TERM "${before_term}")" \
+            "$(after_ok INT "${before_int}")"
+    )
+}
+check "retry trap: no caller traps - clean return, RETURN trap removed" \
+    "0|0|same|same" "$(trap_box none)"
+check "retry trap: caller traps restored as they were" \
+    "0|0|same|same" "$(trap_box set)"
+
 # --- pterohost_prune_old_logs ---------------------------------------------
 LOGBOX="$(mktemp -d)"
 prune_box() { # fresh tree: two old logs, one new, an old non-log, an old log one level down

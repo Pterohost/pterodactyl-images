@@ -327,9 +327,16 @@ pterohost_run_with_retry() {
     trap '_PTEROHOST_STOP=1; [ -n "${_PTEROHOST_GAME}" ] && kill -TERM "${_PTEROHOST_GAME}" 2>/dev/null' TERM
     trap '_PTEROHOST_STOP=1; [ -n "${_PTEROHOST_GAME}" ] && kill -INT "${_PTEROHOST_GAME}" 2>/dev/null' INT
     # A RETURN trap outlives the function unless it removes itself, and this
-    # one must not fire again on some later function's return.
+    # one must not fire again on some later function's return. The caller's
+    # traps are restored only if it had any: an empty list used to leave
+    # "; ;" in the string, a syntax error that skipped the whole cleanup
+    # (temp dir kept, TERM/INT not restored, this trap firing on every later
+    # return).
+    local restore="trap - TERM INT"
+    [ -n "${saved_traps}" ] && restore="${restore}
+${saved_traps}"
     # shellcheck disable=SC2064
-    trap "rm -rf '${tail_dir}'; trap - TERM INT; ${saved_traps}; trap - RETURN" RETURN
+    trap "rm -rf '${tail_dir}'; ${restore}; trap - RETURN" RETURN
 
     while :; do
         started="${SECONDS}"
