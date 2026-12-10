@@ -47,7 +47,7 @@ Keep Pterodactyl egg exports in the internal panel repository; do not commit
 | `palworld` | Palworld dedicated server | `steamcmd_base` | amd64 | Steam app `2394010`. RCON + REST API, perf flags. See below. |
 | `palworld_proton` | Palworld, **Windows depot under GE-Proton** | `steamcmd_base` | amd64 | Steam app `2394010`. Same bootstrap as `palworld` plus RE-UE4SS. **Slower than the native tag - take it only for mods.** See below. |
 | `gmod` | Garry's Mod (srcds) | `steamcmd_base_trixie` | amd64 | Steam app `4020`. **x86-64 branch by default**, any branch via `SRCDS_BRANCH`, RCON, strict port bind. On the trixie base because the dev branch needs `GLIBC_2.38` - see below. |
-| `gmod_classic` | Garry's Mod (srcds) | `ghcr.io/pterodactyl/games:source` | amd64 | Upstream image plus a `start-gmod` that runs the startup command verbatim. No image-side tuning - the compatibility fallback for `gmod`. |
+| `gmod_classic` | Garry's Mod (srcds) | `ghcr.io/pterodactyl/games:source` | amd64 | Upstream image plus a `start-gmod` that runs the startup command verbatim. No image-side tuning - the compatibility fallback for `gmod`. Adds only RCON and, with `SERVER_LOG=1`, the server log; prunes old logs like `gmod` (`LOG_KEEP_DAYS`). |
 | `cs2` | Counter-Strike 2 | steamrt sniper | amd64 | Steam app `730`. On the official Steam Runtime 3 platform. |
 | `sevendaystodie` | 7 Days To Die | `steamcmd_base` | amd64 | Steam app `294420`. Telnet console bridge. |
 | `valheim` | Valheim (BepInEx-aware) | `steamcmd_base` | amd64 | Steam app `896660`. SIGTERM -> SIGINT so the world saves. |

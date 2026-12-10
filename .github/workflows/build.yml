@@ -101,6 +101,9 @@ jobs:
       - name: images/cs2/start-cs2.test.sh
         run: bash images/cs2/start-cs2.test.sh
 
+      - name: images/gmod-classic/start-gmod.test.sh
+        run: bash images/gmod-classic/start-gmod.test.sh
+
       - name: images/rust/start-rust.test.sh
         run: bash images/rust/start-rust.test.sh
 

@@ -91,10 +91,20 @@ if [ "${PTEROHOST_FROM_PANEL}" != "1" ]; then
 fi
 
 # Credentials never live in the startup string, so they are added here on both
-# paths - the only thing this shell appends at all.
+# paths. Apart from the log below, the only thing this shell appends at all.
 if [ -n "${RCON_PASS:-}" ]; then
     pterohost_append_if_absent +rcon_password +rcon_password "${RCON_PASS}" -usercon
 fi
+
+# The server log (garrysmod/logs/), the same as SERVER_LOG=1 in the gmod image:
+# pterohost-fastlane reads it to tell Steam-validated players from flood
+# traffic. Logging, not tuning - so the classic shell does it too. server.cfg
+# runs after the command line and can still override any of these.
+if [ "${SERVER_LOG:-0}" = "1" ]; then
+    pterohost_append_if_absent +sv_logfile +sv_logecho 0 +sv_logfile 1 +log on +sv_logflush 1
+fi
+# srcds never deletes a log: one file per map and per start, for ever.
+pterohost_prune_old_logs garrysmod/logs "${LOG_KEEP_DAYS:-30}"
 
 log "Starting Garry's Mod on ${SERVER_IP}:${SERVER_PORT} (classic shell - no image-side tuning)."
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
