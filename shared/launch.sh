@@ -327,9 +327,16 @@ pterohost_run_with_retry() {
     trap '_PTEROHOST_STOP=1; [ -n "${_PTEROHOST_GAME}" ] && kill -TERM "${_PTEROHOST_GAME}" 2>/dev/null' TERM
     trap '_PTEROHOST_STOP=1; [ -n "${_PTEROHOST_GAME}" ] && kill -INT "${_PTEROHOST_GAME}" 2>/dev/null' INT
     # A RETURN trap outlives the function unless it removes itself, and this
-    # one must not fire again on some later function's return.
+    # one must not fire again on some later function's return. The caller's
+    # traps are restored only if it had any: an empty list used to leave
+    # "; ;" in the string, a syntax error that skipped the whole cleanup
+    # (temp dir kept, TERM/INT not restored, this trap firing on every later
+    # return).
+    local restore="trap - TERM INT"
+    [ -n "${saved_traps}" ] && restore="${restore}
+${saved_traps}"
     # shellcheck disable=SC2064
-    trap "rm -rf '${tail_dir}'; trap - TERM INT; ${saved_traps}; trap - RETURN" RETURN
+    trap "rm -rf '${tail_dir}'; ${restore}; trap - RETURN" RETURN
 
     while :; do
         started="${SECONDS}"
@@ -381,4 +388,33 @@ pterohost_run_with_retry() {
         # A stop that arrived during the backoff: do not start the server again.
         [ "${_PTEROHOST_STOP}" = 0 ] || return "${status}"
     done
+}
+
+# pterohost_prune_old_logs <dir> <days>
+#   Delete *.log files directly in <dir> last written more than <days> days ago.
+#
+#   Source engines (srcds for Garry's Mod, CS2) open a new log file on every map
+#   change and every start and never delete one: on the fleet that is a median
+#   6 MiB a month per server, up to ~300 MiB and thousands of files on servers
+#   whose addons log every action - all of it counted against the owner's disk.
+#   <days> comes from LOG_KEEP_DAYS; 0 or empty keeps everything. Runs once per
+#   boot, so the file the server is about to write is never touched.
+#
+#   Only regular files at the top of <dir>: no subdirectories, no symlinks (find
+#   never follows them here), and nothing at all when <dir> is itself a symlink.
+pterohost_prune_old_logs() {
+    local dir="$1" days="${2:-}" n
+    case "${days}" in
+        '' | 0) return 0 ;;
+        *[!0-9]*)
+            pterohost_log "WARN: LOG_KEEP_DAYS='${days}' is not a whole number of days - old logs kept."
+            return 0
+            ;;
+    esac
+    [ -d "${dir}" ] && [ ! -L "${dir}" ] || return 0
+    n=$(find "${dir}" -maxdepth 1 -type f -name '*.log' -mtime +"${days}" -print -delete 2>/dev/null | wc -l)
+    if [ "${n}" -gt 0 ]; then
+        pterohost_log "Removed ${n} log file(s) older than ${days} days from ${dir} (LOG_KEEP_DAYS=0 keeps them)."
+    fi
+    return 0
 }

@@ -47,7 +47,7 @@ Keep Pterodactyl egg exports in the internal panel repository; do not commit
 | `palworld` | Palworld dedicated server | `steamcmd_base` | amd64 | Steam app `2394010`. RCON + REST API, perf flags. See below. |
 | `palworld_proton` | Palworld, **Windows depot under GE-Proton** | `steamcmd_base` | amd64 | Steam app `2394010`. Same bootstrap as `palworld` plus RE-UE4SS. **Slower than the native tag - take it only for mods.** See below. |
 | `gmod` | Garry's Mod (srcds) | `steamcmd_base_trixie` | amd64 | Steam app `4020`. **x86-64 branch by default**, any branch via `SRCDS_BRANCH`, RCON, strict port bind. On the trixie base because the dev branch needs `GLIBC_2.38` - see below. |
-| `gmod_classic` | Garry's Mod (srcds) | `ghcr.io/pterodactyl/games:source` | amd64 | Upstream image plus a `start-gmod` that runs the startup command verbatim. No image-side tuning - the compatibility fallback for `gmod`. |
+| `gmod_classic` | Garry's Mod (srcds) | `ghcr.io/pterodactyl/games:source` | amd64 | Upstream image plus a `start-gmod` that runs the startup command verbatim. No image-side tuning - the compatibility fallback for `gmod`. Adds only RCON and, with `SERVER_LOG=1`, the server log; prunes old logs like `gmod` (`LOG_KEEP_DAYS`). |
 | `cs2` | Counter-Strike 2 | steamrt sniper | amd64 | Steam app `730`. On the official Steam Runtime 3 platform. |
 | `sevendaystodie` | 7 Days To Die | `steamcmd_base` | amd64 | Steam app `294420`. Telnet console bridge. |
 | `valheim` | Valheim (BepInEx-aware) | `steamcmd_base` | amd64 | Steam app `896660`. SIGTERM -> SIGINT so the world saves. |
@@ -56,7 +56,7 @@ Keep Pterodactyl egg exports in the internal panel repository; do not commit
 | `dayz` | DayZ | `steamcmd_base` | amd64 | Steam app `223350`, **authenticated depot**. Syncs `steamQueryPort`. |
 | `arma3` | Arma 3 | `steamcmd_base` | amd64 | Steam app `233780`, **authenticated depot**. |
 | `cs16` | Counter-Strike 1.6 (GoldSrc) | `steamcmd_base` | amd64 | Steam app `90`. Optional Metamod-P and AMX Mod X. ReHLDS swap declines itself on the current depot - see below. |
-| `source` | Source dedicated server (srcds) | `steamcmd_base` | amd64 | TF2, CS:S, DoD:S, HL2:DM, Left 4 Dead 2, Insurgency, Black Mesa. Game picked by `SRCDS_APPID` + `SRCDS_GAME`. Unlike the upstream egg, **slots are settable** (`MAX_PLAYERS`), plus tickrate, SourceTV and hidden GSLT/RCON. |
+| `source` | Source dedicated server (srcds) | `steamcmd_base` | amd64 | TF2, CS:S, DoD:S, HL2:DM, Left 4 Dead 2, Insurgency, Black Mesa. Game picked by `SRCDS_APPID` + `SRCDS_GAME`. Unlike the upstream egg, **slots are settable** (`MAX_PLAYERS`), plus tickrate, SourceTV and hidden GSLT/RCON. Server log on by default (`+log on`, `sv_logflush 1`, no console echo) into `<SRCDS_GAME>/logs/` unless the owner passes `+log` or turns it off in `server.cfg`; boots prune `*.log` older than `LOG_KEEP_DAYS` (30, `0` keeps all). |
 | `terraria` | Terraria: vanilla, TShock, tModLoader | `ghcr.io/pelican-eggs/yolks:dotnet_9` | amd64 | Not a Steam app. Ships .NET 8 **and** 9 - TShock 6.1 needs 9, tModLoader is built for 8. Core picked by `TERRARIA_CORE`. |
 | `barotrauma` | Barotrauma dedicated server | `steamcmd_base` | amd64 | Steam app `1026340`. Writes the allocated port into `serversettings.xml` (root attributes) - upstream left every server on 27015. Caps players at the engine limit of 16. |
 | `squad` | Squad dedicated server | `steamcmd_base` | amd64 | Steam app `403240`, ~14 GB download. Game, query and RCON ports all come from allocations - upstream classified Squad into the `source` port family, which hands out none of the extras, so the player counter could never work. |
@@ -322,6 +322,13 @@ All of these replace third-party images the panel could not fix. Each is a
   keeps advertising the allocated port - so players cannot connect and the
   status query reads whatever else answers there. Opt out with
   `SRCDS_STRICT_BIND=0`.
+
+  `SERVER_LOG=1` turns on the srcds server log (`garrysmod/logs/`) with
+  `sv_logflush 1` and without echoing it to the console (`sv_logecho 0`);
+  pterohost-fastlane reads it to tell Steam-validated players from flood
+  traffic. srcds never deletes a log file - it opens one per map and per
+  start - so every boot removes `*.log` files there older than
+  `LOG_KEEP_DAYS` days (default 30; `0` keeps everything).
 - **`cs2`** - the one image not built on `steamcmd_base`. Valve builds CS2
   against the Steam Runtime 3 container and `game/cs2.sh` expects it, so this
   starts from `registry.gitlab.steamos.cloud/steamrt/sniper/platform` with
@@ -333,8 +340,18 @@ All of these replace third-party images the panel could not fix. Each is a
   and the file does not mention `csgo/addons/metamod` at all (a commented-out
   line counts as the owner's choice). `METAMOD_AUTOPATCH=0` leaves the file
   alone - for servers whose outdated plugins crash the game once Metamod loads.
+  Every boot removes `game/csgo/logs/*.log` older than `LOG_KEEP_DAYS` days
+  (default 30; `0` keeps everything): the egg runs every server with
+  `log on`, and CS2 opens a new file per map and per start without ever
+  deleting one.
 - **`cs16`** - Counter-Strike 1.6 on the app-90 dedicated server, with optional
   Metamod and AMX Mod X.
+
+  Every start runs with the server log on (`+log on`, `+sv_logecho 0`, into
+  `<HLDS_GAME>/logs/`) unless the owner passes `+log` themselves or turns it
+  off in `server.cfg`; pterohost-fastlane reads it to tell Steam-validated
+  players from flood traffic. Every boot removes `*.log` there older than
+  `LOG_KEEP_DAYS` days (default 30; `0` keeps everything).
 
   `cstrike/liblist.gam` names the shared object the engine loads as the game
   library, and it is the one file here that can make a server permanently

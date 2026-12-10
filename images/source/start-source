@@ -168,6 +168,15 @@ if [ "${SRCDS_STRICT_BIND:-0}" = "1" ]; then
     pterohost_append_if_absent -strictportbind -strictportbind
 fi
 
+# Журнал сервера: <игра>/logs/L*.log. Из строк подключения и проверки Steam
+# хостинг берёт адреса игроков для защиты от DDoS. sv_logflush 1 - иначе
+# движок буферизует и строки входа приходят с опозданием; эхо выключено,
+# чтобы консоль не заполнялась убийствами. +log владельца в аргументах
+# побеждает, как и "log off" в server.cfg (он выполняется после командной
+# строки). Старые логи чистятся: LOG_KEEP_DAYS, по умолчанию 30, 0 - не чистить.
+pterohost_append_if_absent +log +sv_logecho 0 +sv_logfile 1 +log on +sv_logflush 1
+pterohost_prune_old_logs "${GAME}/logs" "${LOG_KEEP_DAYS:-30}"
+
 pterohost_prune_empty_args "${PTEROHOST_ARGS[@]}"
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 

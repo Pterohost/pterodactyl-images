@@ -132,6 +132,10 @@ if [ "${PTEROHOST_FROM_PANEL}" != "1" ] && [ -n "${ADDITIONAL_ARGS:-}" ]; then
     PTEROHOST_ARGS+=(${ADDITIONAL_ARGS})
 fi
 
+# CS2 never deletes a log: one file per map and per start (several empty ones
+# at each boot), for ever. The egg's startup turns "log on" on for every server.
+pterohost_prune_old_logs game/csgo/logs "${LOG_KEEP_DAYS:-30}"
+
 log "Starting CS2 on ${SERVER_IP}:${SERVER_PORT} (${SRCDS_MAP:-de_dust2})."
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 

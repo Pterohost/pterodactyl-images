@@ -233,5 +233,75 @@ kill -KILL "${HELPER}" 2>/dev/null; wait "${HELPER}" 2>/dev/null
 rm -f "${RETRY_LOG}"
 unset START_RETRY_PATTERN START_RETRY_GRACE START_RETRY_DELAY
 
+# --- retry: the RETURN trap cleans up and restores the caller's traps -----
+# With no caller traps the restore string used to read "...; ; trap - RETURN":
+# bash rejected it at return, skipped the whole cleanup and printed a syntax
+# error on every later return (seen on a live Reforger server).
+trap_box() { # <caller traps: none|set>  -> "syntax errors|RETURN traps left|TERM|INT"
+    (
+        trap - TERM INT
+        if [ "$1" = set ]; then
+            trap 'echo caller-term' TERM
+            trap 'echo caller-int' INT
+        fi
+        before_term="$(trap -p TERM)"; before_int="$(trap -p INT)"
+        err="$(START_RETRIES=0 pterohost_run_with_retry true 2>&1 >/dev/null)"
+        after_ok() { [ "$(trap -p "$1")" = "$2" ] && echo same || echo changed; }
+        # The temp dir is not checked: the async tail writer can recreate a
+        # file in it while the trap removes it (an older race, harmless).
+        printf '%s|%s|%s|%s' \
+            "$(printf '%s' "${err}" | grep -c 'syntax error')" \
+            "$(trap -p RETURN | wc -l)" \
+            "$(after_ok TERM "${before_term}")" \
+            "$(after_ok INT "${before_int}")"
+    )
+}
+check "retry trap: no caller traps - clean return, RETURN trap removed" \
+    "0|0|same|same" "$(trap_box none)"
+check "retry trap: caller traps restored as they were" \
+    "0|0|same|same" "$(trap_box set)"
+
+# --- pterohost_prune_old_logs ---------------------------------------------
+LOGBOX="$(mktemp -d)"
+prune_box() { # fresh tree: two old logs, one new, an old non-log, an old log one level down
+    rm -rf "${LOGBOX:?}"/*
+    mkdir -p "${LOGBOX}/logs/sub" "${LOGBOX}/elsewhere"
+    for f in logs/L-old1.log logs/L-old2.log logs/notes.txt logs/sub/L-deep.log elsewhere/target.log; do
+        : > "${LOGBOX}/${f}"; touch -d '40 days ago' "${LOGBOX}/${f}"
+    done
+    : > "${LOGBOX}/logs/L-new.log"
+    ln -s "${LOGBOX}/elsewhere/target.log" "${LOGBOX}/logs/L-link.log"
+    touch -h -d '40 days ago' "${LOGBOX}/logs/L-link.log"
+}
+left() { (cd "${LOGBOX}" && find . \( -type f -o -type l \) | sort | tr '\n' ' '); }
+
+prune_box
+OUT="$(pterohost_prune_old_logs "${LOGBOX}/logs" 30)"
+check "prune: only old *.log at the top level go, symlinks stay" \
+    "./elsewhere/target.log ./logs/L-link.log ./logs/L-new.log ./logs/notes.txt ./logs/sub/L-deep.log " "$(left)"
+case "${OUT}" in *"Removed 2 log file(s)"*) R=1 ;; *) R=0 ;; esac
+check "prune: says how many it removed" "1" "${R}"
+
+for KEEP in 0 "" 30d -1; do
+    prune_box
+    pterohost_prune_old_logs "${LOGBOX}/logs" "${KEEP}" >/dev/null
+    check "prune: LOG_KEEP_DAYS='${KEEP}' keeps everything" \
+        "./elsewhere/target.log ./logs/L-link.log ./logs/L-new.log ./logs/L-old1.log ./logs/L-old2.log ./logs/notes.txt ./logs/sub/L-deep.log " "$(left)"
+done
+
+prune_box
+pterohost_prune_old_logs "${LOGBOX}/logs" 60 >/dev/null
+check "prune: nothing older than the limit, nothing removed" \
+    "./elsewhere/target.log ./logs/L-link.log ./logs/L-new.log ./logs/L-old1.log ./logs/L-old2.log ./logs/notes.txt ./logs/sub/L-deep.log " "$(left)"
+
+prune_box
+rm -rf "${LOGBOX}/logs"; ln -s "${LOGBOX}/elsewhere" "${LOGBOX}/logs"
+pterohost_prune_old_logs "${LOGBOX}/logs" 30 >/dev/null
+check "prune: a symlinked log directory is not followed" "./elsewhere/target.log ./logs " "$(left)"
+
+pterohost_prune_old_logs "${LOGBOX}/missing" 30 >/dev/null
+check "prune: a missing directory is fine" "0" "$?"
+rm -rf "${LOGBOX}"
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [ "${FAIL}" -eq 0 ]

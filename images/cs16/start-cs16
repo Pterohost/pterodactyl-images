@@ -277,6 +277,14 @@ fi
 pterohost_append_if_absent +maxplayers +maxplayers "${MAX_PLAYERS:-}"
 pterohost_append_if_absent +rcon_password +rcon_password "${RCON_PASSWORD:-}"
 
+# Server log: <mod>/logs/L*.log. Hosting reads the connect and validate lines
+# from it (player addresses for DDoS protection). Echo off, so the console is
+# not flooded with every kill. A +log the owner passes wins; so does "log off"
+# in server.cfg, which runs after the command line. Old logs are pruned:
+# LOG_KEEP_DAYS, 30 by default, 0 keeps everything.
+pterohost_append_if_absent +log +sv_logecho 0 +log on
+pterohost_prune_old_logs "${HLDS_GAME}/logs" "${LOG_KEEP_DAYS:-30}"
+
 pterohost_prune_empty_args "${PTEROHOST_ARGS[@]}"
 pterohost_log_cmd "${PTEROHOST_ARGS[@]}"
 exec "${PTEROHOST_ARGS[@]}"
