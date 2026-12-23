@@ -427,7 +427,8 @@ server. Use it with a Pterodactyl egg whose startup command is `start-rust`.
 amd64 only - Facepunch publishes no arm64 depot. Per boot it:
 
 - updates the server via anonymous SteamCMD (`STEAM_BRANCH`: `public`, `staging`,
-  `aux01`, `aux02`), run from a writable copy inside the server volume;
+  `new-engine`), run from a writable copy inside the server volume; `new-engine`
+  always starts without mods, Oxide and Carbon have no working build for it;
 - installs the selected modding framework deterministically
   (`MODDING_FRAMEWORK`: `oxide`, `carbon` or `vanilla`), detects framework
   switches and restores vanilla assemblies before changing over;

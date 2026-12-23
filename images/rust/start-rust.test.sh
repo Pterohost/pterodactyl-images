@@ -17,6 +17,9 @@
 #   - Every console command opened its own RCON connection, and RustDedicated
 #     refuses a sixth one from the same address: in a burst of commands the
 #     sixth and later were lost (ticket 5028).
+#   - SteamCMD keeps the last branch it was given. Back on public the script
+#     passed no -beta at all, so a server that had tried staging or new-engine
+#     stayed on it for good while the panel said public (ticket 6059).
 #   - A TERM during `wait -n -p` left the variable unset, set -u killed the
 #     script and the container went down while the server was still saving.
 #
@@ -56,7 +59,7 @@ wait_for() { # <seconds> <command...>
 
 LIFTED="${SANDBOX}/lifted.sh"
 : > "${LIFTED}"
-for fn in rust_manifest_field rust_steam_failure rust_steam_update console_bridge_line console_tty_canon console_bridge start_bridge rust_launch rust_supervise; do
+for fn in rust_manifest_field rust_branch_differs rust_branch_args rust_framework rust_steam_failure rust_steam_update console_bridge_line console_tty_canon console_bridge start_bridge rust_launch rust_supervise; do
     if ! sed -n "/^${fn}() {/,/^}$/p" "${SCRIPT}" | grep -q .; then
         printf 'FATAL: could not lift %s out of %s\n' "${fn}" "${SCRIPT}"
         exit 1
@@ -164,6 +167,71 @@ printf '%s\n' corrupt ok > "${SANDBOX}/plan"; rm -f "${SANDBOX}/calls"
     APPID=258550; log() { :; }; . "${LIFTED}"; rust_steam_update "${SANDBOX}/steamcmd.sh" 0
 ) >/dev/null 2>&1
 assert_eq "steamapps/downloading/<appid> is removed for the validate retry" "gone" "$([ -d "${HOME_DIR}/steamapps/downloading/258550" ] && echo present || echo gone)"
+
+# --------------------------------------------------------------- branch ---
+
+printf 'Steam branch\n'
+
+branch_case() { # <STEAM_BRANCH> <BetaKey in the manifest, - for none, ! for no manifest>
+    rm -rf "${HOME_DIR}"; mkdir -p "${HOME_DIR}/steamapps"
+    if [ "$2" != "!" ]; then
+        {
+            printf '"AppState"\n{\n\t"StateFlags"\t\t"4"\n\t"UserConfig"\n\t{\n'
+            [ "$2" = "-" ] || printf '\t\t"BetaKey"\t\t"%s"\n' "$2"
+            printf '\t}\n}\n'
+        } > "${HOME_DIR}/steamapps/appmanifest_258550.acf"
+    fi
+    (
+        APPID=258550; BRANCH="$1"
+        log() { printf '[rust] %s\n' "$*"; }
+        . "${LIFTED}"
+        rust_branch_args | paste -sd' '
+    )
+}
+
+assert_eq  "leaving new-engine asks for public by name" "-beta public" "$(branch_case public new-engine)"
+assert_eq  "leaving staging does too" "-beta public" "$(branch_case public staging)"
+assert_eq  "a server that never left public gets no flag" "" "$(branch_case public -)"
+assert_eq  "one that already went back gets no flag" "" "$(branch_case public public)"
+assert_eq  "nor does a fresh install" "" "$(branch_case public '!')"
+assert_eq  "a chosen branch is passed as is" "-beta new-engine" "$(branch_case new-engine -)"
+assert_eq  "from one branch to another" "-beta staging" "$(branch_case staging new-engine)"
+
+# A branch picked in the panel takes effect even with AUTO_UPDATE=0, and the
+# framework goes back on top of the new files even with FRAMEWORK_UPDATE=0.
+switch_case() { # <branch> <BetaKey> -> validated=<RUST_VALIDATED> forced=<FORCE_VALIDATE>
+    branch_case "$1" "$2" > /dev/null
+    (
+        APPID=258550; BRANCH="$1"; FORCE_VALIDATE=0; RUST_VALIDATED=0
+        log() { printf '[rust] %s\n' "$*"; }
+        . "${LIFTED}"
+        eval "$(sed -n '/^if rust_branch_differs; then$/,/^fi$/p' "${SCRIPT}")" > "${SANDBOX}/switch.out"
+        printf 'forced=%s validated=%s\n' "${FORCE_VALIDATE}" "${RUST_VALIDATED}"
+    )
+}
+assert_eq  "back to public forces the update" "forced=1 validated=1" "$(switch_case public new-engine)"
+assert_has "and the console names both branches" 'new-engine -> public' "${SANDBOX}/switch.out"
+assert_eq  "so does leaving public" "forced=1 validated=1" "$(switch_case new-engine -)"
+assert_eq  "the same branch forces nothing" "forced=0 validated=0" "$(switch_case public -)"
+assert_eq  "nor does the same beta" "forced=0 validated=0" "$(switch_case staging staging)"
+assert_eq  "nor an install without a manifest" "forced=0 validated=0" "$(switch_case staging '!')"
+
+framework_case() { # <branch> <framework>
+    (
+        BRANCH="$1"; FRAMEWORK="$2"
+        log() { printf '[rust] %s\n' "$*"; }
+        . "${LIFTED}"
+        rust_framework 2> "${SANDBOX}/framework.err"
+    )
+}
+
+assert_eq  "new-engine never gets the regular Oxide" "vanilla" "$(framework_case new-engine oxide)"
+assert_has "the console says why" 'oxide.*new-engine' "${SANDBOX}/framework.err"
+assert_eq  "nor the regular Carbon" "vanilla" "$(framework_case new-engine carbon)"
+assert_eq  "vanilla on new-engine is left alone" "vanilla" "$(framework_case new-engine vanilla)"
+assert_eq  "and says nothing" "" "$(cat "${SANDBOX}/framework.err")"
+assert_eq  "public keeps its Oxide" "oxide" "$(framework_case public oxide)"
+assert_eq  "staging keeps its Carbon" "carbon" "$(framework_case staging carbon)"
 
 # --------------------------------------------------------- console bridge ---
 #

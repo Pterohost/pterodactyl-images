@@ -12,7 +12,8 @@
 #
 # Env (from the Pterodactyl egg / Wings), with sane fallbacks:
 #   MODDING_FRAMEWORK  vanilla | oxide | carbon        (default: oxide)
-#   STEAM_BRANCH       public | staging | aux01 | aux02 (default: public)
+#   STEAM_BRANCH       public | staging | new-engine (default: public)
+#                      new-engine always runs vanilla, see rust_framework
 #   FRAMEWORK_UPDATE   1 = re-pull framework each boot, 0 = only if missing
 #   AUTO_UPDATE        1 = SteamCMD app_update each boot, 0 = skip
 #   VALIDATE           1 = SteamCMD validate, 0 = skip
@@ -62,6 +63,20 @@ pterohost_ident_sync "/home/container/.pterohost-server-identity" "${SERVER_IDEN
 export TMPDIR="/home/container/.tmp"
 mkdir -p "${TMPDIR}"
 
+# Rust's new-engine branch is .NET 11 with another file layout (bin/ and data/
+# instead of RustDedicated_Data/). Oxide has no build for it and Carbon's is
+# experimental, so the regular ones would land where nothing loads them. The
+# panel refuses the pair; this is for a server that got here some other way.
+rust_framework() { # -> the framework to run, on stdout
+    if [ "${BRANCH}" = "new-engine" ] && [ "${FRAMEWORK}" != "vanilla" ]; then
+        log "WARN: ${FRAMEWORK} has no working build for the new-engine branch - starting without mods. Choose the public branch to use ${FRAMEWORK}." >&2
+        echo vanilla
+    else
+        echo "${FRAMEWORK}"
+    fi
+}
+FRAMEWORK="$(rust_framework)"
+
 # Detect a framework switch. Oxide PATCHES the game's Assembly-CSharp.dll (adds an
 # IPlayer field bound to Oxide.Core), so switching to Carbon/vanilla with those
 # assemblies in place crashes with "Could not load Oxide.Core". A plain validate
@@ -101,6 +116,24 @@ fi
 rust_manifest_field() { # <key>
     sed -n -E "s/^[[:space:]]*\"$1\"[[:space:]]+\"([^\"]*)\".*/\\1/p" \
         "/home/container/steamapps/appmanifest_${APPID}.acf" 2>/dev/null | head -n 1
+}
+
+# SteamCMD keeps the last branch it was given: a bare app_update leaves a server
+# that tried staging or new-engine there for good, while the panel says public.
+# So the branch in the manifest is compared with the one asked for, and going
+# back is spelled out as "-beta public".
+rust_branch_differs() { # -> 0 if the manifest names another branch than BRANCH
+    local installed
+    [ -f "/home/container/steamapps/appmanifest_${APPID}.acf" ] || return 1
+    installed="$(rust_manifest_field BetaKey)"
+    [ "${installed:-public}" != "${BRANCH:-public}" ]
+}
+
+rust_branch_args() { # -> SteamCMD branch arguments, one per line
+    case "${BRANCH}" in
+        public|"") if rust_branch_differs; then printf '%s\n' -beta public; fi ;;
+        *) printf '%s\n' -beta "${BRANCH}" ;;
+    esac
 }
 
 rust_steam_failure() { # <console log> <content log segment> -> reason on stdout, 0 if failed
@@ -188,6 +221,14 @@ rust_steam_update() { # <steamcmd.sh> <validate 0|1> [branch args...]
 # ---------------------------------------------------------------------------
 # 1. Update / validate RustDedicated via anonymous SteamCMD.
 # ---------------------------------------------------------------------------
+# Another branch is another set of game files: fetch it even with AUTO_UPDATE=0
+# and put the framework back on top even with FRAMEWORK_UPDATE=0.
+if rust_branch_differs; then
+    installed_branch="$(rust_manifest_field BetaKey)"
+    log "Steam branch changed: ${installed_branch:-public} -> ${BRANCH:-public}."
+    FORCE_VALIDATE=1
+    RUST_VALIDATED=1
+fi
 if [ "${AUTO_UPDATE:-1}" = "1" ] || [ "${FORCE_VALIDATE}" = "1" ]; then
     # Seed the writable SteamCMD copy on first boot (idempotent).
     if [ ! -x "${STEAMCMD_RUN}/steamcmd.sh" ]; then
@@ -196,11 +237,7 @@ if [ "${AUTO_UPDATE:-1}" = "1" ] || [ "${FORCE_VALIDATE}" = "1" ]; then
     fi
     mkdir -p /home/container/steamapps  # avoids a spurious steamcmd disk-write error
 
-    branch_args=()
-    case "${BRANCH}" in
-        public|"") ;;                              # default branch: no -beta
-        *) branch_args=(-beta "${BRANCH}") ;;
-    esac
+    mapfile -t branch_args < <(rust_branch_args)
     validate_arg=()
     { [ "${VALIDATE:-1}" = "1" ] || [ "${FORCE_VALIDATE}" = "1" ]; } && validate_arg=(validate)
 
