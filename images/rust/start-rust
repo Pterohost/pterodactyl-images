@@ -86,8 +86,19 @@ LAST_FW_FILE="/home/container/.pterohost_framework"
 LAST_FW="$(cat "${LAST_FW_FILE}" 2>/dev/null || echo '')"
 MANAGED_DIR="/home/container/RustDedicated_Data/Managed"
 FORCE_VALIDATE=0
+# A switch of framework or branch is owed until it has succeeded. SteamCMD writes
+# the new branch into the manifest before the files, and the framework file below
+# is rewritten on every boot, so after a failure nothing else on disk says the
+# files are half way - with AUTO_UPDATE=0 the server would stay like that.
+PENDING_FILE="/home/container/.pterohost_update_pending"
+if [ -e "${PENDING_FILE}" ]; then
+    log "The last branch or framework switch did not finish - updating again."
+    FORCE_VALIDATE=1
+    RUST_VALIDATED=1
+fi
 if [ "${FRAMEWORK}" != "oxide" ] && { [ "${LAST_FW}" = "oxide" ] || ls "${MANAGED_DIR}"/Oxide.*.dll >/dev/null 2>&1; }; then
     log "Switching away from Oxide -> removing Oxide-patched assemblies; SteamCMD will restore vanilla ones."
+    : > "${PENDING_FILE}"
     rm -f "${MANAGED_DIR}"/Assembly-CSharp.dll "${MANAGED_DIR}"/Oxide.*.dll "${MANAGED_DIR}"/Oxide.References.dll.config 2>/dev/null || true
     FORCE_VALIDATE=1
 fi
@@ -223,9 +234,11 @@ rust_steam_update() { # <steamcmd.sh> <validate 0|1> [branch args...]
 # ---------------------------------------------------------------------------
 # Another branch is another set of game files: fetch it even with AUTO_UPDATE=0
 # and put the framework back on top even with FRAMEWORK_UPDATE=0.
+UPDATE_OK=0
 if rust_branch_differs; then
     installed_branch="$(rust_manifest_field BetaKey)"
     log "Steam branch changed: ${installed_branch:-public} -> ${BRANCH:-public}."
+    : > "${PENDING_FILE}"
     FORCE_VALIDATE=1
     RUST_VALIDATED=1
 fi
@@ -246,7 +259,7 @@ if [ "${AUTO_UPDATE:-1}" = "1" ] || [ "${FORCE_VALIDATE}" = "1" ]; then
     # so the real update starts from a settled SteamCMD.
     "${STEAMCMD_RUN}/steamcmd.sh" +@ShutdownOnFailedCommand 1 +@NoPromptForPassword 1 +quit >/dev/null 2>&1 || true
 
-    rust_steam_update "${STEAMCMD_RUN}/steamcmd.sh" "${#validate_arg[@]}" "${branch_args[@]}" || true
+    rust_steam_update "${STEAMCMD_RUN}/steamcmd.sh" "${#validate_arg[@]}" "${branch_args[@]}" && UPDATE_OK=1
 else
     log "AUTO_UPDATE=0 - skipping SteamCMD, using existing server files."
 fi
@@ -273,9 +286,10 @@ install_oxide() {
     log "Installing/updating Oxide (uMod) from ${url}"
     if curl -fsSL --retry 3 --max-time 300 -o "${TMPDIR}/oxide.zip" "${url}"; then
         unzip -oq "${TMPDIR}/oxide.zip" -d /home/container && log "Oxide applied." \
-            || log "WARN: Oxide unzip failed - continuing (server will run vanilla)."
+            || { FRAMEWORK_OK=0; log "WARN: Oxide unzip failed - continuing (server will run vanilla)."; }
         rm -f "${TMPDIR}/oxide.zip"
     else
+        FRAMEWORK_OK=0
         log "WARN: Oxide download failed - continuing with existing files."
     fi
     mkdir -p /home/container/oxide/plugins
@@ -292,9 +306,10 @@ install_carbon() {
     log "Installing/updating Carbon (${tag}) from ${url}"
     if curl -fsSL --retry 3 --max-time 300 -o "${TMPDIR}/carbon.tar.gz" "${url}"; then
         tar -xzf "${TMPDIR}/carbon.tar.gz" -C /home/container && log "Carbon extracted." \
-            || log "WARN: Carbon extract failed - continuing (server will run vanilla)."
+            || { FRAMEWORK_OK=0; log "WARN: Carbon extract failed - continuing (server will run vanilla)."; }
         rm -f "${TMPDIR}/carbon.tar.gz"
     else
+        FRAMEWORK_OK=0
         log "WARN: Carbon download failed - continuing with existing files."
     fi
     mkdir -p /home/container/carbon/plugins /home/container/carbon/extensions
@@ -316,6 +331,7 @@ fetch_ext() { # <flag_value> <name> <url>
         || log "  WARN: ${name} download failed (${url}) - continuing without it."
 }
 
+FRAMEWORK_OK=1
 CARBON_PRELOAD=""
 case "${FRAMEWORK}" in
     oxide)
@@ -360,6 +376,7 @@ fi
 # Record the active framework so the next boot can detect an oxide -> carbon/vanilla
 # switch and restore vanilla assemblies (see FORCE_VALIDATE above).
 echo "${FRAMEWORK}" > "${LAST_FW_FILE}" 2>/dev/null || true
+if [ "${UPDATE_OK}" = "1" ] && [ "${FRAMEWORK_OK}" = "1" ]; then rm -f "${PENDING_FILE}"; fi
 
 # ---------------------------------------------------------------------------
 # 4. Performance: optionally preload jemalloc alongside Carbon's doorstop.

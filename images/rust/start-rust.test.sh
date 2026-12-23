@@ -202,7 +202,7 @@ assert_eq  "from one branch to another" "-beta staging" "$(branch_case staging n
 switch_case() { # <branch> <BetaKey> -> validated=<RUST_VALIDATED> forced=<FORCE_VALIDATE>
     branch_case "$1" "$2" > /dev/null
     (
-        APPID=258550; BRANCH="$1"; FORCE_VALIDATE=0; RUST_VALIDATED=0
+        APPID=258550; BRANCH="$1"; FORCE_VALIDATE=0; RUST_VALIDATED=0; PENDING_FILE="${SANDBOX}/pending"
         log() { printf '[rust] %s\n' "$*"; }
         . "${LIFTED}"
         eval "$(sed -n '/^if rust_branch_differs; then$/,/^fi$/p' "${SCRIPT}")" > "${SANDBOX}/switch.out"
@@ -232,6 +232,112 @@ assert_eq  "vanilla on new-engine is left alone" "vanilla" "$(framework_case new
 assert_eq  "and says nothing" "" "$(cat "${SANDBOX}/framework.err")"
 assert_eq  "public keeps its Oxide" "oxide" "$(framework_case public oxide)"
 assert_eq  "staging keeps its Carbon" "carbon" "$(framework_case staging carbon)"
+
+# ------------------------------------------------------- whole boots ---
+#
+# The shipped script from the top to "4. Performance", run boot after boot in
+# one volume with SteamCMD, curl and unzip stubbed. The stub does what the real
+# client does on a branch switch: it writes the new BetaKey first, so an update
+# that dies half way leaves a manifest that already names the new branch over a
+# mix of files.
+
+printf 'Boot after boot\n'
+
+BOOT="${SANDBOX}/boot.sh"
+sed -e '/^# 4\. Performance/,$d' -e "s#/usr/local/lib/pterohost#$(cd "$(dirname -- "$0")/../../shared" && pwd)#g" \
+    -e "s#/home/container#${HOME_DIR}#g" "${SCRIPT}" > "${BOOT}"
+mkdir -p "${SANDBOX}/steam" "${SANDBOX}/bootbin"
+cat > "${SANDBOX}/steam/steamcmd.sh" <<'STUB'
+#!/bin/bash
+case "$*" in *app_update*) ;; *) exit 0 ;; esac
+printf '%s\n' "$*" >> "${STUB_HOME}/../calls"
+step="$(head -n 1 "${STUB_HOME}/../plan")"; sed -i '1d' "${STUB_HOME}/../plan"
+acf="${STUB_HOME}/steamapps/appmanifest_258550.acf"
+key="$(sed -n -E 's/.*"BetaKey"[[:space:]]+"([^"]*)".*/\1/p' "${acf}" 2>/dev/null | head -n 1)"
+while [ $# -gt 0 ]; do [ "$1" = "-beta" ] && key="$2"; shift; done
+flags=4; [ "${step}" = "ok" ] || flags=1062
+{ printf '"AppState"\n{\n\t"StateFlags"\t\t"%s"\n\t"buildid"\t\t"1"\n' "${flags}"
+  [ -z "${key}" ] || printf '\t"UserConfig"\n\t{\n\t\t"BetaKey"\t\t"%s"\n\t}\n' "${key}"; printf '}\n'; } > "${acf}"
+if [ "${step}" = "ok" ]; then
+    mkdir -p "${STUB_HOME}/RustDedicated_Data/Managed"
+    printf 'steam:%s' "${key:-public}" > "${STUB_HOME}/RustDedicated_Data/Managed/Assembly-CSharp.dll"
+    echo "Success! App '258550' fully installed."; exit 0
+fi
+echo "Error! App '258550' state is 0x426 after update job."; exit 8
+STUB
+cat > "${SANDBOX}/bootbin/curl" <<'STUB'
+#!/bin/bash
+[ -e "${STUB_HOME}/../nonet" ] && exit 22
+while [ $# -gt 0 ]; do [ "$1" = "-o" ] && : > "$2"; shift; done
+STUB
+cat > "${SANDBOX}/bootbin/unzip" <<'STUB'
+#!/bin/bash
+mkdir -p "${STUB_HOME}/oxide" "${STUB_HOME}/RustDedicated_Data/Managed"
+printf '+oxide' >> "${STUB_HOME}/RustDedicated_Data/Managed/Assembly-CSharp.dll"
+: > "${STUB_HOME}/RustDedicated_Data/Managed/Oxide.Core.dll"
+STUB
+chmod +x "${SANDBOX}/steam/steamcmd.sh" "${SANDBOX}/bootbin/curl" "${SANDBOX}/bootbin/unzip"
+
+new_volume() { # <framework> - a server on public that has already booted once
+    rm -rf "${HOME_DIR}" "${SANDBOX}/calls" "${SANDBOX}/nonet"
+    mkdir -p "${HOME_DIR}/steamapps" "${HOME_DIR}/RustDedicated_Data/Managed"
+    printf '#!/bin/sh\n' > "${HOME_DIR}/RustDedicated"; chmod +x "${HOME_DIR}/RustDedicated"
+    boot public "$1" 1 1 ok
+}
+boot() { # <branch> <framework> <AUTO_UPDATE> <FRAMEWORK_UPDATE> [SteamCMD plan...]
+    local branch="$1" framework="$2" auto="$3" fw="$4"; shift 4
+    rm -f "${SANDBOX}/calls"; printf '%s\n' "$@" > "${SANDBOX}/plan"
+    env -i PATH="${SANDBOX}/bootbin:${PATH}" HOME="${HOME_DIR}" STUB_HOME="${HOME_DIR}" STEAMCMD_DIR="${SANDBOX}/steam" \
+        STEAMCMD_RETRY_SLEEP=0 STEAMCMD_ATTEMPTS=1 STEAM_BRANCH="${branch}" MODDING_FRAMEWORK="${framework}" \
+        AUTO_UPDATE="${auto}" FRAMEWORK_UPDATE="${fw}" VALIDATE="${VALIDATE_IN:-0}" bash "${BOOT}" > "${SANDBOX}/boot.out" 2>&1
+}
+calls() { sed -e "s#${HOME_DIR}#HOME#g" "${SANDBOX}/calls" 2>/dev/null | paste -sd'|'; }
+dll() { cat "${HOME_DIR}/RustDedicated_Data/Managed/Assembly-CSharp.dll" 2>/dev/null || echo missing; }
+CALL="+@ShutdownOnFailedCommand 1 +@NoPromptForPassword 1 +force_install_dir HOME +login anonymous +app_update 258550"
+
+# Nothing pending and the branch unchanged: the call SteamCMD has always had.
+new_volume oxide
+assert_eq "the first boot of a public server passes no flags" "${CALL} +quit" "$(calls)"
+boot public oxide 1 1 ok
+assert_eq "nor does an ordinary one" "${CALL} +quit" "$(calls)"
+VALIDATE_IN=1 boot public oxide 1 1 ok
+assert_eq "VALIDATE=1 adds validate and nothing else" "${CALL} validate +quit" "$(calls)"
+boot public oxide 0 0
+assert_eq "AUTO_UPDATE=0 calls nothing" "" "$(calls)"
+boot staging oxide 1 1 ok; boot staging oxide 1 1 ok
+assert_eq "a server already on staging passes its branch only" "${CALL} -beta staging +quit" "$(calls)"
+boot staging oxide 1 1 fail; boot staging oxide 0 0
+assert_eq "an ordinary failed update is not owed to the next boot" "" "$(calls)"
+
+# The update dies during the switch.
+new_volume oxide
+boot staging oxide 0 0 fail
+assert_eq "a branch switch is fetched even with AUTO_UPDATE=0" "${CALL} -beta staging validate +quit" "$(calls)"
+boot staging oxide 0 0 ok
+assert_eq "a switch that failed is repeated on the next boot" "${CALL} -beta staging validate +quit" "$(calls)"
+assert_eq "with the framework back on top, FRAMEWORK_UPDATE=0 or not" "steam:staging+oxide" "$(dll)"
+boot staging oxide 0 0
+assert_eq "and once it has succeeded nothing more is owed" "" "$(calls)"
+
+new_volume vanilla
+boot new-engine vanilla 0 0 ok; boot public vanilla 0 0 fail; boot public vanilla 0 0 ok
+assert_eq "the same for the way back to public" "steam:public" "$(dll)"
+
+# Leaving Oxide deletes the patched assembly before SteamCMD restores it.
+new_volume oxide
+boot public vanilla 0 0 fail
+assert_eq "leaving Oxide with Steam down leaves no assembly" "missing" "$(dll)"
+boot public vanilla 0 0 ok
+assert_eq "the next boot brings it back" "steam:public" "$(dll)"
+boot public vanilla 0 0
+assert_eq "once" "" "$(calls)"
+
+# The game files arrived, the framework did not.
+new_volume oxide
+: > "${SANDBOX}/nonet"; boot staging oxide 0 0 ok
+assert_eq "no Oxide when its download fails" "steam:staging" "$(dll)"
+rm -f "${SANDBOX}/nonet"; boot staging oxide 0 0 ok
+assert_eq "it is put on by the next boot" "steam:staging+oxide" "$(dll)"
 
 # --------------------------------------------------------- console bridge ---
 #
