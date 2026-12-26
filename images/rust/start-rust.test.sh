@@ -563,13 +563,14 @@ IPC="${SANDBOX}/ipc"
 mkdir -p "${IPC}/kept-dir"
 mkfifo "${IPC}/clr-debug-pipe-1-2-in" "${IPC}/clr-debug-pipe-1-2-out"
 python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "${IPC}/dotnet-diagnostic-1-2-socket"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "${IPC}/CoreFxPipe_ferrite-dev-1-2"
 echo keep > "${IPC}/steamcmd.log"
 ( TMPDIR="${IPC}"; . <(sed -n '/^rust_clear_ipc() {/,/^}$/p' "${SCRIPT}"); rust_clear_ipc ) 2>/dev/null
 assert_eq  "pipes and sockets of an earlier boot are removed, the rest stays" "kept-dir steamcmd.log" "$(ls "${IPC}" | sort | paste -sd' ')"
 ( TMPDIR="${SANDBOX}/absent"; set -e; . <(sed -n '/^rust_clear_ipc() {/,/^}$/p' "${SCRIPT}"); rust_clear_ipc ) 2>/dev/null
 assert_eq  "a missing TMPDIR does not stop the boot" "0" "$?"
 assert_has "the server is started without .NET diagnostics" '^export DOTNET_EnableDiagnostics=0$' "${SCRIPT}"
-assert_eq  "the cleanup runs on every boot" "1" "$(grep -c '^rust_clear_ipc$' "${SCRIPT}")"
+assert_eq  "the cleanup runs at boot and again once the server has exited" "boot exit" "$(awk '/^rust_clear_ipc$/ { print (sup ? "exit" : "boot") } /^rust_supervise$/ { sup = 1 }' "${SCRIPT}" | paste -sd' ')"
 
 if [ "${FAILED}" -ne 0 ]; then
     printf 'FAILED\n'

@@ -67,8 +67,9 @@ mkdir -p "${TMPDIR}"
 # diagnostics socket into TMPDIR, which is on the server volume here. A server
 # killed or stopped leaves them behind, and Wings refuses to delete anything but
 # files and folders: "reinstall and delete all files" wiped the rest, stopped at
-# .tmp and left the server empty. So they are not created, and those left by an
-# earlier boot are removed.
+# .tmp and left the server empty. The game opens a pipe of its own as well
+# (CoreFxPipe_*), which no variable turns off, so everything of the kind is
+# removed at boot and again once the server has exited.
 export DOTNET_EnableDiagnostics=0
 rust_clear_ipc() {
     find "${TMPDIR}" -maxdepth 1 \( -type p -o -type s \) -delete 2>/dev/null || true
@@ -695,5 +696,6 @@ exec 3<&0
 start_bridge
 
 rust_supervise
+rust_clear_ipc
 log "RustDedicated exited with code ${EXIT_CODE}."
 exit "${EXIT_CODE}"
