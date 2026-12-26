@@ -556,6 +556,22 @@ assert_eq  "one connection for the burst, one after the drop, two tries per refu
 assert_has "a refused connection makes rcon_send fail" '^SEND=fail$' "${SANDBOX}/session.out"
 assert_has "the caller then reports the command as dropped" 'command dropped: lost-cmd' "${SANDBOX}/session.out"
 
+# 7. What .NET leaves in TMPDIR. The new-engine build puts debugger pipes and a
+# diagnostics socket there; Wings does not delete those, so a reinstall with
+# file removal stopped half way and left the server empty (B-623).
+IPC="${SANDBOX}/ipc"
+mkdir -p "${IPC}/kept-dir"
+mkfifo "${IPC}/clr-debug-pipe-1-2-in" "${IPC}/clr-debug-pipe-1-2-out"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "${IPC}/dotnet-diagnostic-1-2-socket"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "${IPC}/CoreFxPipe_ferrite-dev-1-2"
+echo keep > "${IPC}/steamcmd.log"
+( TMPDIR="${IPC}"; . <(sed -n '/^rust_clear_ipc() {/,/^}$/p' "${SCRIPT}"); rust_clear_ipc ) 2>/dev/null
+assert_eq  "pipes and sockets of an earlier boot are removed, the rest stays" "kept-dir steamcmd.log" "$(ls "${IPC}" | sort | paste -sd' ')"
+( TMPDIR="${SANDBOX}/absent"; set -e; . <(sed -n '/^rust_clear_ipc() {/,/^}$/p' "${SCRIPT}"); rust_clear_ipc ) 2>/dev/null
+assert_eq  "a missing TMPDIR does not stop the boot" "0" "$?"
+assert_has "the server is started without .NET diagnostics" '^export DOTNET_EnableDiagnostics=0$' "${SCRIPT}"
+assert_eq  "the cleanup runs at boot and again once the server has exited" "boot exit" "$(awk '/^rust_clear_ipc$/ { print (sup ? "exit" : "boot") } /^rust_supervise$/ { sup = 1 }' "${SCRIPT}" | paste -sd' ')"
+
 if [ "${FAILED}" -ne 0 ]; then
     printf 'FAILED\n'
     exit 1
