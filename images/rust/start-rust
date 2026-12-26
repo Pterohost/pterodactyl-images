@@ -63,6 +63,18 @@ pterohost_ident_sync "/home/container/.pterohost-server-identity" "${SERVER_IDEN
 export TMPDIR="/home/container/.tmp"
 mkdir -p "${TMPDIR}"
 
+# The new-engine build is a .NET process, and .NET puts its debugger pipes and
+# diagnostics socket into TMPDIR, which is on the server volume here. A server
+# killed or stopped leaves them behind, and Wings refuses to delete anything but
+# files and folders: "reinstall and delete all files" wiped the rest, stopped at
+# .tmp and left the server empty. So they are not created, and those left by an
+# earlier boot are removed.
+export DOTNET_EnableDiagnostics=0
+rust_clear_ipc() {
+    find "${TMPDIR}" -maxdepth 1 \( -type p -o -type s \) -delete 2>/dev/null || true
+}
+rust_clear_ipc
+
 # Rust's new-engine branch is .NET 11 with another file layout (bin/ and data/
 # instead of RustDedicated_Data/). Oxide has no build for it and Carbon's is
 # experimental, so the regular ones would land where nothing loads them. The
