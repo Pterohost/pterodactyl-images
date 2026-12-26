@@ -10,8 +10,9 @@
 # string names one.
 #
 # So: same upstream image, plus a start-gmod that does nothing but run what the
-# startup string says. No update, no branch selection, no allocator, no threads,
-# no convars. What is written in the panel is what runs.
+# startup string says. No allocator, no threads, no convars. What is written in
+# the panel is what runs. The update itself belongs to the upstream entrypoint;
+# classic-entrypoint only tells it which Steam branch the panel asked for.
 #
 # The one thing it does add is honesty about that: if a server arrives here with
 # the branded image's tuning variables switched on, it says out loud that they
@@ -31,7 +32,7 @@ warn_unsupported() {
 }
 
 [ "${USE_64BIT_BETA:-0}" = "1" ] \
-    && warn_unsupported "USE_64BIT_BETA" "no branch switching here; whichever binary is installed is the one that runs."
+    && warn_unsupported "USE_64BIT_BETA" "the binary named in the startup command is the one that runs. Pick the Steam branch with SRCDS_BRANCH."
 [ "${USE_JEMALLOC:-0}" = "1" ] \
     && warn_unsupported "USE_JEMALLOC" "srcds runs against the default allocator."
 [ "${GMOD_MCORE:-0}" = "1" ] \
@@ -44,8 +45,11 @@ case "${SRCDS_THREADS:-}" in
     *) warn_unsupported "SRCDS_THREADS" "-threads is not computed here; add it to the startup command instead." ;;
 esac
 
-[ "${AUTO_UPDATE:-0}" = "1" ] \
-    && log "Note: the classic shell does not run SteamCMD. Server files are updated by the egg's install script only."
+case "${SRCDS_BRANCH:-auto}" in
+    auto) : ;;
+    *) [ "${AUTO_UPDATE:-1}" = "1" ] \
+        || log "WARN: SRCDS_BRANCH=${SRCDS_BRANCH} has no effect while AUTO_UPDATE is off - the installed branch is kept." ;;
+esac
 
 # The startup string is the command. The legacy fallback below only exists for a
 # server whose startup was never migrated - it is the plain upstream line.

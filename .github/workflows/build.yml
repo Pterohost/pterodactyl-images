@@ -116,6 +116,9 @@ jobs:
       - name: images/sevendaystodie/start-7dtd.test.sh
         run: bash images/sevendaystodie/start-7dtd.test.sh
 
+      - name: images/gmod-classic/classic-entrypoint.test.sh
+        run: bash images/gmod-classic/classic-entrypoint.test.sh
+
       - name: images/gmod/netping.test.sh
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends luajit
