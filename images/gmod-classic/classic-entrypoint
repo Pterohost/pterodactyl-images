@@ -1,0 +1,28 @@
+#!/bin/bash
+# Pterohost Garry's Mod - classic shell, entrypoint wrapper.
+#
+# The upstream entrypoint updates the server through SteamCMD, but it only knows
+# SRCDS_BETAID. The egg offers the branch as SRCDS_BRANCH, so a branch picked in
+# the panel never reached SteamCMD: it kept whatever branch the appmanifest
+# already recorded, and an owner who chose "public" got x86-64 again.
+#
+# This translates one into the other and hands over to the upstream script.
+#   auto / empty  - nothing is passed, the installed branch stays as it is.
+#   public        - passed explicitly: without "-beta public" SteamCMD does not
+#                   leave a beta branch.
+#   SRCDS_BETAID  - set by hand, always wins.
+
+UPSTREAM="${PTEROHOST_UPSTREAM_ENTRYPOINT:-/entrypoint.sh}"
+
+if [ -z "${SRCDS_BETAID:-}" ]; then
+    branch="$(printf '%s' "${SRCDS_BRANCH:-auto}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "${branch}" in
+        ""|auto) : ;;
+        main|default|stable) export SRCDS_BETAID="public" ;;
+        public|x86-64|dev|prerelease|network_test) export SRCDS_BETAID="${branch}" ;;
+        *) echo "[pterohost] WARN: unknown SRCDS_BRANCH '${SRCDS_BRANCH}' - keeping the installed branch." ;;
+    esac
+    [ -n "${SRCDS_BETAID:-}" ] && echo "[pterohost] Steam branch: ${SRCDS_BETAID} (from SRCDS_BRANCH)."
+fi
+
+exec /bin/bash "${UPSTREAM}" "$@"

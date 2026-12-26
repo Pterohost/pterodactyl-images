@@ -625,8 +625,9 @@ exec "${PTEROHOST_ARGS[@]}"
 
 `gmod_classic` is the compatibility counterpart to `gmod`: the upstream
 `ghcr.io/pterodactyl/games:source` image plus a `start-gmod` that runs the startup command
-verbatim and does nothing else - no SteamCMD, no branch switching, no allocator, no thread
-sizing. It exists because switching a server to the upstream image to escape the branded
+verbatim - no allocator, no thread sizing. The upstream entrypoint runs the SteamCMD update, and
+`classic-entrypoint` hands it the branch chosen in the panel (`SRCDS_BRANCH` -> `SRCDS_BETAID`;
+`auto` keeps the installed branch). It exists because switching a server to the upstream image to escape the branded
 image's tuning used to leave it unable to boot at all - the egg's startup names `start-gmod`
 and that image has none. Tuning variables it cannot honour are reported at startup rather than
 silently ignored.
